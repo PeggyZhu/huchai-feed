@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from huchai.merge import merge_observation
+from huchai.merge import merge_month, merge_observation
 from huchai.parse import COUNT_KEYS, DATE_KEYS, parse_observation
 from huchai.snapshot import assert_preserves, dump, load_json, publish_latest, validate_snapshot
 
@@ -33,9 +33,27 @@ def run_import(
     trade_date: str | None = None,
     area: float | None = None,
     file: Path | None = None,
+    month: str | None = None,
+    yoy: float | None = None,
+    note: str | None = None,
 ) -> int:
     root = root.resolve()
     today = now or dt.datetime.now(SHANGHAI).date()
+    if month:
+        return _run_month_import(
+            root,
+            today=today,
+            month=month,
+            deals=deals,
+            yoy=yoy,
+            note=note,
+            dry_run=dry_run,
+            trade_date=trade_date,
+            area=area,
+            file=file,
+        )
+    if yoy is not None or note:
+        raise ValueError("--yoy 和 --note 只能和 --month 一起用")
     observations = collect_observations(
         today=today,
         deals=deals,
@@ -73,6 +91,54 @@ def run_import(
         print("dry-run: no files written")
         return 0
 
+    publish_latest(root, merged)
+    print(f"wrote fangdi.json and snapshots/{merged['updated']}.json")
+    return 0
+
+
+def _run_month_import(
+    root: Path,
+    *,
+    today: dt.date,
+    month: str,
+    deals: int | None,
+    yoy: float | None,
+    note: str | None,
+    dry_run: bool,
+    trade_date: str | None,
+    area: float | None,
+    file: Path | None,
+) -> int:
+    if file is not None or trade_date or area is not None:
+        raise ValueError("`--month` 不能和 `--file` / `--date` / `--area` 一起用")
+    if deals is None:
+        raise ValueError("导入完整月时必须同时给出 --deals")
+    if not note or not note.strip():
+        raise ValueError("导入完整月时必须同时给出 --note，写明口径和来源")
+    current = load_json(root / "fangdi.json")
+    validate_snapshot(current)
+    print(f"import month {month} deals={deals} yoy={yoy if yoy is not None else '—'}")
+    merged, changed = merge_month(
+        current,
+        month,
+        deals,
+        yoy=yoy,
+        note=note.strip(),
+        updated=today.isoformat(),
+        source_name=IMPORT_SOURCE,
+        ingest="import",
+        today=today,
+    )
+    if not changed:
+        print("unchanged")
+        return 0
+    assert_preserves(current, merged)
+    validate_snapshot(merged)
+    print(f"changed asOf {current['asOf']} → {merged['asOf']}")
+    if dry_run:
+        print(dump(merged))
+        print("dry-run: no files written")
+        return 0
     publish_latest(root, merged)
     print(f"wrote fangdi.json and snapshots/{merged['updated']}.json")
     return 0

@@ -267,5 +267,215 @@ class ImportTests(unittest.TestCase):
         return {str(path.relative_to(root)): path.read_bytes() for path in paths}
 
 
+class ImportMonthTests(unittest.TestCase):
+    NOTE = "含商业全月。澎湃/上海证券报2026-12-02引网上房地产 26499套，环比+7.49%，同比+15.5%。完整月，已去掉 partial。"
+
+    def test_month_flag_writes_a_sourced_complete_month(self):
+        root = frozen_baseline(self)
+        archives = {path.name: path.read_bytes() for path in history_paths(root)}
+        daily_before = load_json(root / "fangdi.json")["daily"]
+        code = main(
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-11",
+                "--deals",
+                "26499",
+                "--yoy",
+                "15.5",
+                "--note",
+                self.NOTE,
+                "--now",
+                "2026-12-04",
+            ]
+        )
+        self.assertEqual(code, 0)
+        latest = load_json(root / "fangdi.json")
+        self.assertEqual(latest, load_json(root / "snapshots" / "2026-12-04.json"))
+        november = next(row for row in latest["monthly"] if row["key"] == "2026-11")
+        self.assertEqual(november["deals"], 26499)
+        self.assertEqual(november["yoy"], 15.5)
+        self.assertTrue(november["sourced"])
+        self.assertNotIn("partial", november)
+        self.assertEqual(november["note"], self.NOTE)
+        self.assertIn("环比+7.49%", november["note"])
+        self.assertIn("含商业", november["note"])
+        october = next(row for row in latest["monthly"] if row["key"] == "2026-10")
+        self.assertEqual(october["deals"], 24653)
+        self.assertNotIn("partial", october)
+        self.assertEqual(latest["asOf"], "2026-11-30")
+        self.assertEqual(latest["updated"], "2026-12-04")
+        self.assertEqual(latest["mtd"]["deals"], 26499)
+        self.assertEqual(latest["mtd"]["yoy"], 15.5)
+        self.assertEqual(latest["mtd"]["through"], "2026-11-30")
+        self.assertNotIn("partial", latest["mtd"])
+        self.assertEqual(latest["daily"], daily_before)
+        self.assertNotIn("2026-11-29", [row["key"] for row in latest["daily"]])
+        self.assertNotIn("2026-11-30", [row["key"] for row in latest["daily"]])
+        self.assertEqual(latest["ingest"], "import")
+        for name, blob in archives.items():
+            self.assertEqual((root / "snapshots" / name).read_bytes(), blob)
+
+    def test_month_import_on_live_corpus_drops_november_partial_mtd(self):
+        root = live_copy(self)
+        before = load_json(root / "fangdi.json")
+        if before["asOf"] >= "2026-12-01":
+            self.skipTest("live snapshot already moved into December")
+        daily_before = list(before["daily"])
+        area_days = {
+            row["key"]: row.get("area")
+            for row in daily_before
+            if row["key"] in {"2026-11-15", "2026-11-22", "2026-11-26"}
+        }
+        code = main(
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-11",
+                "--deals",
+                "26499",
+                "--yoy",
+                "15.5",
+                "--note",
+                self.NOTE,
+                "--now",
+                "2026-12-04",
+            ]
+        )
+        self.assertEqual(code, 0)
+        latest = load_json(root / "fangdi.json")
+        november = next(row for row in latest["monthly"] if row["key"] == "2026-11")
+        self.assertEqual(november["deals"], 26499)
+        self.assertEqual(november["yoy"], 15.5)
+        self.assertNotIn("partial", november)
+        self.assertEqual(latest["mtd"]["deals"], 26499)
+        self.assertNotIn("partial", latest["mtd"])
+        self.assertNotEqual(latest["mtd"].get("deals"), 24407)
+        self.assertFalse(latest["mtd"].get("partial"))
+        self.assertEqual(latest["asOf"], "2026-11-30")
+        self.assertEqual(next(row["deals"] for row in latest["monthly"] if row["key"] == "2026-10"), 24653)
+        self.assertEqual(latest["daily"], daily_before)
+        days = {row["key"]: row for row in latest["daily"]}
+        self.assertEqual(days["2026-11-15"]["area"], area_days.get("2026-11-15", 88126.08))
+        self.assertEqual(days["2026-11-22"]["area"], area_days.get("2026-11-22", 83637.5))
+        self.assertEqual(days["2026-11-26"]["area"], area_days.get("2026-11-26", 60366.43))
+        self.assertNotIn("2026-11-29", days)
+        self.assertNotIn("2026-11-30", days)
+
+    def test_same_complete_month_again_is_unchanged(self):
+        root = frozen_baseline(self)
+        argv = [
+            "import",
+            "--root",
+            str(root),
+            "--month",
+            "2026-11",
+            "--deals",
+            "26499",
+            "--yoy",
+            "15.5",
+            "--note",
+            self.NOTE,
+            "--now",
+            "2026-12-04",
+        ]
+        self.assertEqual(main(argv), 0)
+        before = (root / "fangdi.json").read_bytes()
+        self.assertEqual(main(argv), 0)
+        self.assertEqual((root / "fangdi.json").read_bytes(), before)
+
+    def test_refuses_to_overwrite_a_complete_month(self):
+        root = frozen_baseline(self)
+        before = self._bytes_root(root)
+        code = main(
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-10",
+                "--deals",
+                "24563",
+                "--yoy",
+                "33",
+                "--note",
+                "should not land",
+                "--now",
+                "2026-12-04",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(self._bytes_root(root), before)
+
+    def test_month_dry_run_and_bad_flags_write_nothing(self):
+        root = frozen_baseline(self)
+        before = self._bytes_root(root)
+        dry = main(
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-11",
+                "--deals",
+                "26499",
+                "--yoy",
+                "15.5",
+                "--note",
+                self.NOTE,
+                "--now",
+                "2026-12-04",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(dry, 0)
+        self.assertEqual(self._bytes_root(root), before)
+        cases = [
+            ["import", "--root", str(root), "--month", "2026-11", "--now", "2026-12-04"],
+            ["import", "--root", str(root), "--month", "2026-11", "--deals", "26499", "--now", "2026-12-04"],
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-11",
+                "--deals",
+                "26499",
+                "--date",
+                "2026-11-28",
+                "--note",
+                self.NOTE,
+                "--now",
+                "2026-12-04",
+            ],
+            [
+                "import",
+                "--root",
+                str(root),
+                "--month",
+                "2026-11",
+                "--deals",
+                "26499",
+                "--note",
+                self.NOTE,
+                "--now",
+                "2026-11-30",
+            ],
+            ["import", "--root", str(root), "--deals", "26499", "--yoy", "15.5", "--date", "2026-11-28", "--now", "2026-12-04"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                self.assertEqual(main(argv), 1)
+                self.assertEqual(self._bytes_root(root), before)
+
+    def _bytes_root(self, root: Path) -> dict:
+        paths = [root / "fangdi.json", *sorted((root / "snapshots").glob("*.json"))]
+        return {str(path.relative_to(root)): path.read_bytes() for path in paths}
+
+
 if __name__ == "__main__":
     unittest.main()
