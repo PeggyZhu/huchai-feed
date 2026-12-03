@@ -35,6 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     incoming.add_argument("--date", help="成交日 YYYY-MM-DD。和 --deals 一起用，不会默认成昨天")
     incoming.add_argument("--area", type=float, help="成交面积（平方米），可省略")
     incoming.add_argument("--file", type=Path, help="JSON：单日、数组，或带 daily/days/observations 的快照")
+    incoming.add_argument("--month", help="完整月 YYYY-MM。和 --deals 一起用，写入 sourced 完整月，不加 partial")
+    incoming.add_argument("--yoy", type=float, help="完整月同比（百分比数字，例如 15.5），可省略")
+    incoming.add_argument("--note", help="完整月注记，写口径和来源；和 --month 一起用")
 
     build = sub.add_parser("build", help="生成 dist/ 静态站点")
     build.add_argument("--root", type=Path, default=Path("."))
@@ -69,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
                 trade_date=args.date,
                 area=args.area,
                 file=args.file,
+                month=args.month,
+                yoy=args.yoy,
+                note=args.note,
             )
         if args.command == "build":
             print(build_site(args.root, args.out))

@@ -28,9 +28,12 @@ python3 -m huchai import --deals 697 --date 2026-11-13
 python3 -m huchai import --deals 697 --date 2026-11-13 --area 54928.77
 python3 -m huchai import --file day.json
 python3 -m huchai import --deals 697 --date 2026-11-13 --dry-run
+python3 -m huchai import --month 2026-11 --deals 26499 --yoy 15.5 --note "含商业全月。媒体引网上房地产……"
 ```
 
 `day.json` 可以是单日对象、对象数组，或带 `daily` / `days` / `observations` 数组的快照。快照里用每天的 `key` 和 `deals`。成交日必须写在文件里，命令不会把缺日期的记录当成昨天。`--dry-run` 只打印，不写文件。
+
+`--month YYYY-MM` 用来录入**已公布的完整月**（`sourced`，有同比和注记，不加 `partial`），例如 2026-09 的 23581、2026-10 的 24653。必须同时给 `--deals` 和 `--note`（写明口径和来源），不能和 `--date` / `--area` / `--file` 混用。这条路径不会补单日，也不会用月合计去填缺日。完整月写入后，若 `asOf` 仍落在该月，月内累计会改成该月全月套数，并去掉 `partial`。已经标成完整月的数字不能用不同套数覆盖。
 
 确认 `fangdi.json` 和 `snapshots/` 的变化后，自己提交并推送到 `main`。
 

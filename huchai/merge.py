@@ -61,6 +61,116 @@ def merge_observation(
     return merged, True
 
 
+def merge_month(
+    snapshot: dict,
+    month_key: str,
+    deals: int,
+    *,
+    yoy: float | int | None = None,
+    note: str,
+    updated: str,
+    source_name: str | None = None,
+    ingest: str = "import",
+    today: dt.date | None = None,
+) -> tuple[dict, bool]:
+    """Fold a sourced complete month into a snapshot without adding daily rows.
+
+    The input snapshot is not mutated. A month already marked complete is
+    left alone when the total matches, and refused when it differs.
+    """
+
+    month_key = _validated_month_key(month_key)
+    if not isinstance(deals, int) or isinstance(deals, bool) or deals < 1:
+        raise ValueError("完整月套数必须是正整数")
+    yoy = _normalize_yoy(yoy)
+    month_end = _month_end(month_key)
+    if today is not None and month_end >= today.isoformat():
+        raise ValueError(f"{month_key} 尚未结束，不能录入完整月")
+
+    existing = _find(snapshot["monthly"], month_key)
+    if existing is not None and not existing.get("partial"):
+        same_deals = int(existing["deals"]) == deals
+        same_yoy = (existing.get("yoy") is None and yoy is None) or existing.get("yoy") == yoy
+        mtd = snapshot.get("mtd") or {}
+        already_closed = (
+            same_deals
+            and same_yoy
+            and not mtd.get("partial")
+            and mtd.get("deals") == deals
+            and mtd.get("through") == month_end
+            and snapshot["asOf"] >= month_end
+        )
+        if already_closed:
+            return snapshot, False
+        if not same_deals:
+            raise ValueError(
+                f"refusing to overwrite complete month {month_key}: "
+                f"{existing['deals']} vs {deals}"
+            )
+
+    row: dict = {
+        "key": month_key,
+        "deals": deals,
+        "sourced": True,
+    }
+    if yoy is not None:
+        row["yoy"] = yoy
+    if note:
+        row["note"] = note
+
+    merged = copy.deepcopy(snapshot)
+    rows = merged["monthly"]
+    if existing is None:
+        rows.append(row)
+    else:
+        for index, item in enumerate(rows):
+            if item["key"] == month_key:
+                rows[index] = row
+                break
+    rows.sort(key=lambda item: item["key"])
+
+    if merged["asOf"] < month_end:
+        merged["asOf"] = month_end
+    merged["updated"] = updated
+    merged["source"] = source_name or SOURCE
+    merged["writer"] = "huchai-feed"
+    merged["ingest"] = ingest
+    merged["endpoint"] = API_URL
+
+    if merged["asOf"][:7] == month_key:
+        closed = {
+            "deals": deals,
+            "yoy": yoy,
+            "through": month_end,
+        }
+        merged["mtd"] = closed
+    return merged, True
+
+
+def _normalize_yoy(yoy: float | int | None) -> float | int | None:
+    if yoy is None:
+        return None
+    if isinstance(yoy, bool) or not isinstance(yoy, (int, float)):
+        raise ValueError("同比必须是数字")
+    if float(yoy) == int(yoy):
+        return int(yoy)
+    return float(yoy)
+
+
+def _validated_month_key(month_key: str) -> str:
+    if not isinstance(month_key, str) or len(month_key) != 7 or month_key[4] != "-":
+        raise ValueError(f"完整月必须是 YYYY-MM，收到 {month_key!r}")
+    try:
+        year = int(month_key[:4])
+        month = int(month_key[5:7])
+        dt.date(year, month, 1)
+    except ValueError as exc:
+        raise ValueError(f"完整月不是有效月份：{month_key}") from exc
+    if month_key != f"{year:04d}-{month:02d}":
+        raise ValueError(f"完整月必须是 YYYY-MM，收到 {month_key!r}")
+    return month_key
+
+
 def _daily_row(observation: Observation, *, origin: str, note: str | None) -> dict:
     row = {
         "key": observation.date,
