@@ -1,0 +1,104 @@
+{
+  "updated": "2026-12-04",
+  "asOf": "2026-11-30",
+  "source": "网上房地产（维护者录入的二手房网签，含商业、车位）",
+  "mtd": {
+    "deals": 26499,
+    "yoy": 15.5,
+    "through": "2026-11-30"
+  },
+  "monthly": [
+    {
+      "key": "2026-09",
+      "deals": 23581,
+      "sourced": true,
+      "yoy": 15.7,
+      "note": "含商业全月，澎湃等引网上房地产，同比+15.7%。"
+    },
+    {
+      "key": "2026-10",
+      "deals": 24653,
+      "sourced": true,
+      "yoy": 33,
+      "note": "含商业全月。澎湃/观点/金融界等引网上房地产 24653套，同比约+33%（部分源32.9%）。完整月，已去掉 partial。"
+    },
+    {
+      "key": "2026-11",
+      "deals": 26499,
+      "sourced": true,
+      "yoy": 15.5,
+      "note": "含商业全月。澎湃/上海证券报2026-12-02引网上房地产 26499套，环比+7.49%，同比+15.5%。完整月，已去掉 partial。"
+    }
+  ],
+  "daily": [
+    {
+      "key": "2026-10-11",
+      "deals": 1615,
+      "sourced": true,
+      "note": "周日，含商业，下半年单日新高"
+    },
+    {
+      "key": "2026-10-17",
+      "deals": 1631,
+      "sourced": true,
+      "note": "含商业，10月单日峰值，年内第四次破1600"
+    },
+    {
+      "key": "2026-10-31",
+      "deals": 1505,
+      "sourced": true,
+      "note": "含商业，月末翘尾"
+    },
+    {
+      "key": "2026-11-01",
+      "deals": 1071,
+      "sourced": true,
+      "note": "含商业，跨月周末，媒体引网上房地产"
+    },
+    {
+      "key": "2026-11-07",
+      "deals": 1347,
+      "sourced": true,
+      "note": "含商业，11月以来单日新高，媒体引网上房地产"
+    },
+    {
+      "key": "2026-11-13",
+      "deals": 697,
+      "sourced": true,
+      "note": "含商业，房地产每日资讯引网上房地产"
+    },
+    {
+      "key": "2026-11-15",
+      "deals": 1146,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 88126.08
+    },
+    {
+      "key": "2026-11-22",
+      "deals": 1056,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 83637.5
+    },
+    {
+      "key": "2026-11-26",
+      "deals": 778,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 60366.43
+    },
+    {
+      "key": "2026-11-28",
+      "deals": 1338,
+      "sourced": true,
+      "note": "含商业，11月第三次突破1300套（新浪等引）。"
+    }
+  ],
+  "writer": "huchai-feed",
+  "ingest": "import",
+  "endpoint": "https://www.fangdi.com.cn/oldhouse/getSHYesterdaySell.action"
+}
