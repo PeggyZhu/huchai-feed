@@ -125,8 +125,9 @@ def _count(value: object, label: str) -> int:
 def load_other_plates(root: Path) -> list[dict]:
     """Newest data/listings/<slug>-<date>.json for every plate except 曹杨.
 
-    曹杨 keeps its approved 小区 signal. Other plates have no approved list yet,
-    so only their 候选 (hot 小区 waiting for a person) are carried, grouped by plate.
+    曹杨 keeps its approved 小区 signal. Other plates carry their own approved 小区
+    (data/listings/approved.json, written into the plate file's 小区) plus their
+    候选 (hot 小区 waiting for a person), grouped by plate.
     """
     directory = root.resolve() / LISTINGS_DIR
     if not directory.is_dir():
@@ -154,6 +155,7 @@ def load_other_plates(root: Path) -> list[dict]:
             candidates.append(
                 {**row, "状态": raw.get("状态") or "待人工确认", "键类型": raw.get("键类型") or "名称"}
             )
+        approved_rows = [_row(raw, index) for index, raw in enumerate(doc.get("小区") or [])]
         unassigned = doc.get("未归入") or {}
         plates.append(
             {
@@ -162,6 +164,7 @@ def load_other_plates(root: Path) -> list[dict]:
                 "查询日": doc.get("查询日") or date,
                 "来源": doc.get("来源") or "",
                 "板块层": counts,
+                "小区": approved_rows,
                 "候选": candidates,
                 "未归入": {
                     "近1个月": unassigned.get("近1个月"),
@@ -171,6 +174,32 @@ def load_other_plates(root: Path) -> list[dict]:
             }
         )
     return plates
+
+
+def load_approval_review(root: Path) -> dict | None:
+    """The 核验 record of approved.json: who was checked, against which announcement."""
+    path = root.resolve() / LISTINGS_DIR / "approved.json"
+    if not path.is_file():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    approved = raw.get("已核小区") or {}
+    reviews = raw.get("核验") or []
+    removed = raw.get("已公告移除") or []
+    reviewed = {(item.get("板块"), item.get("小区")) for item in reviews}
+    for slug, names in approved.items():
+        for name in names:
+            if (slug, name) not in reviewed:
+                raise ValueError(f"approved.json: {slug} 的已核小区 {name} 没有核验记录")
+    for item in removed:
+        if not item.get("公告日") or not item.get("来源URL"):
+            raise ValueError(f"approved.json: 移除的 {item.get('小区')} 缺少公告日或来源URL")
+    return {
+        "核验日": raw.get("核验日") or "",
+        "移除规则": raw.get("移除规则") or "",
+        "已核小区": approved,
+        "核验": reviews,
+        "已公告移除": removed,
+    }
 
 
 def build_listings_document(root: Path) -> dict:
@@ -196,6 +225,7 @@ def build_listings_document(root: Path) -> dict:
         "板块层": board,
         "小区": listings["小区"],
         **({"其他板块": other} if (other := load_other_plates(root)) else {}),
+        **({"小区核验": review} if (review := load_approval_review(root)) else {}),
     }
 
 
@@ -271,6 +301,10 @@ def listing_report(document: dict) -> str:
             f"去重后 {board['去重近1个月']} 对 {board['去重前2个月']}，倍数 {board['去重倍数']}×。"
             f"未归入小区：近 1 个月 {plate['未归入']['近1个月']}、前 2 个月 {plate['未归入']['前2个月']}。"
         )
+        if plate.get("小区"):
+            lines.extend(["", "已核小区：", "", "| 已核小区 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- |"])
+            for row in plate["小区"]:
+                lines.append(f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |")
         if plate["候选"]:
             lines.extend(["", "| 候选小区 | 键类型 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- | --- |"])
             for row in plate["候选"]:
@@ -280,6 +314,21 @@ def listing_report(document: dict) -> str:
         else:
             lines.append("")
             lines.append("没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。")
+    review = listings.get("小区核验")
+    if review:
+        lines.extend(["", f"## 已核小区的公告核验（{review['核验日']}）", ""])
+        if review.get("移除规则"):
+            lines.append(review["移除规则"])
+            lines.append("")
+        lines.append("| 板块 | 小区 | 状态 | 公告类型 | 公告日 | 来源 | 标注 |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+        for item in review["核验"]:
+            lines.append(
+                f"| {item['板块']} | {item['小区']} | {item['状态']} | {item.get('公告类型') or '未见公告'} | "
+                f"{item.get('公告日') or '—'} | {item.get('来源URL') or '—'} | {item.get('标注') or ''} |"
+            )
+        removed = review.get("已公告移除") or []
+        lines.extend(["", "已公告移除：" + ("、".join(f"{x['小区']}（{x['公告日']}）" for x in removed) if removed else "无")])
     if listings.get("限制"):
         lines.extend(["", "## 限制", ""])
         for text in listings["限制"]:

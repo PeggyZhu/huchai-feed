@@ -788,6 +788,7 @@ def build_signal(
     query_date: str,
     plate: Plate | None = None,
     approved: tuple[str, ...] | None = None,
+    announced: tuple[str, ...] = (),
 ) -> dict:
     """Build one data/listings file. Raises PrefixError instead of writing a bad split."""
     dt.date.fromisoformat(query_date)
@@ -811,6 +812,7 @@ def build_signal(
     prev_groups = grouped(prev_rows)
     names = sorted(name for name in (set(last_groups) | set(prev_groups)) if name)
     approved_set = set(approved_list)
+    announced_set = set(announced) - approved_set
 
     published: list[dict] = []
     candidates: list[dict] = []
@@ -830,7 +832,11 @@ def build_signal(
             "倍数": ratio_text(record["近1个月"], record["前2个月"]),
             "状态": "待人工确认" if hot else "未达热度",
         }
-        if hot:
+        if name in announced_set:
+            # Already announced > 3 months ago: keep it visible, never a 候选.
+            extra["状态"] = "已公告拆迁"
+            others.append(extra)
+        elif hot:
             candidates.append(extra)
         else:
             others.append(extra)
@@ -1672,8 +1678,45 @@ class ChromeListingSource:
             process.wait(timeout=5)
 
 
+APPROVAL_FILE = "approved.json"
+
+
+def load_approval(root: Path) -> dict:
+    """data/listings/approved.json: 已核小区 per plate, 核验 notes, 已公告移除 list.
+
+    Returns {} when the file is absent or unreadable, so older checkouts keep
+    the previous rule (小区 in the newest plate file, 曹杨 falls back to APPROVED).
+    """
+    path = Path(root) / "data" / "listings" / APPROVAL_FILE
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _name_list(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+
+
+def announced_names(root: Path, slug: str) -> tuple[str, ...]:
+    """小区 already announced for demolition (removed from 已核, never a 候选)."""
+    names = []
+    for item in load_approval(root).get("已公告移除") or []:
+        if isinstance(item, dict) and item.get("板块") == slug and isinstance(item.get("小区"), str):
+            names.append(item["小区"].strip())
+    return tuple(names)
+
+
 def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
-    """小区 already published in the newest file for this plate."""
+    """已核小区 for this plate: approved.json first, else the newest plate file."""
+    configured = (load_approval(root).get("已核小区") or {})
+    if isinstance(configured, dict) and slug in configured:
+        return _name_list(configured[slug])
     directory = Path(root) / "data" / "listings"
     pattern = f"{slug}-*.json"
     files = sorted(path for path in directory.glob(pattern) if path.is_file()) if directory.is_dir() else []
@@ -1784,6 +1827,7 @@ def crawl_plates(
                 query_date=query_date,
                 plate=plate,
                 approved=approved_names(root, slug=plate.slug),
+                announced=announced_names(root, plate.slug),
             )
             wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
             if wrote and plate.slug == "caoyang":
@@ -1856,6 +1900,7 @@ def run_listings(
             query_date=query_date,
             plate=plate,
             approved=approved_names(root, slug=plate.slug),
+            announced=announced_names(root, plate.slug),
         )
         wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
         if not dry_run and wrote and plate.slug == "caoyang":
@@ -1918,6 +1963,7 @@ def run_listings(
 
 
 __all__ = [
+    "APPROVAL_FILE",
     "APPROVED",
     "CAPTCHA_WAITING",
     "DISTRICT_PUTUO",
