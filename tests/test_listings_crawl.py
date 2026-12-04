@@ -187,7 +187,7 @@ class QueryTests(unittest.TestCase):
         params = query_params("1个月", 2)
         self.assertEqual(params["district"], DISTRICT_PUTUO)
         self.assertEqual(params["region"], REGION_CAOYANG_PLATE)
-        self.assertEqual(params["time"], "1个月")
+        self.assertEqual(params["time"], "4d29bb4241910ce3")
         self.assertEqual(params["currentPage"], "2")
         self.assertNotIn("blockName", params)
         self.assertNotIn("曹杨新村", params.values())

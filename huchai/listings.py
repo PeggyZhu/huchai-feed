@@ -83,7 +83,7 @@ def load_listings(root: Path) -> dict:
     directory = root.resolve() / LISTINGS_DIR
     if not directory.is_dir():
         raise ValueError(f"缺少 {LISTINGS_DIR.as_posix()}/")
-    files = sorted(path for path in directory.glob("*.json") if path.is_file())
+    files = sorted(path for path in directory.glob("caoyang-*.json") if path.is_file())
     if not files:
         raise ValueError(f"{LISTINGS_DIR.as_posix()}/ 里没有挂牌文件")
     documents = [json.loads(path.read_text(encoding="utf-8")) for path in files]
