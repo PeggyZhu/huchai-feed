@@ -87,6 +87,36 @@ def main(argv: list[str] | None = None) -> int:
     volume = sub.add_parser("volume", help="从贝壳套数和 M2 样本生成小区页数据与回测")
     volume.add_argument("--root", type=Path, default=Path("."))
 
+    listings = sub.add_parser(
+        "listings",
+        help="用本机可见 Chrome 读曹杨板块挂牌增速；不在 CI 里跑，不过验证码",
+    )
+    listings.add_argument("--root", type=Path, default=Path("."))
+    listings.add_argument("--dry-run", action="store_true", help="读完并打印，不写文件，也不跑 volume")
+    listings.add_argument(
+        "--browser",
+        action="store_true",
+        help="用本机可见 Chrome 读取。和网签共用 profile，不在 CI 里跑",
+    )
+    listings.add_argument("--now", help="查询日，上海日期 YYYY-MM-DD；默认是今天")
+    listings.add_argument("--port", type=int, default=9222, help="--browser 用的调试端口，默认 9222")
+    listings.add_argument("--profile", type=Path, default=None, help="Chrome profile，默认 ~/.huchai/chrome-profile")
+    listings.add_argument("--no-launch", action="store_true", help="--browser 时不自动启动 Chrome")
+    listings.add_argument(
+        "--captcha",
+        choices=("wait", "exit"),
+        default="wait",
+        help="遇到验证码：wait 等人工（默认），exit 立刻停并留下截图",
+    )
+    listings.add_argument(
+        "--captcha-timeout",
+        type=float,
+        default=600,
+        help="--captcha wait 最多等多少秒，默认 600。超时后停并留下截图",
+    )
+    listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
+    listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
+
     browser = sub.add_parser(
         "browser-login",
         help="打开本机 Chrome，过一次验证并把会话留在 profile 里；只在本地用",
@@ -144,6 +174,23 @@ def main(argv: list[str] | None = None) -> int:
             print(data_path)
             print(report_path)
             return 0
+        if args.command == "listings":
+            from huchai.listings_crawl import run_listings
+
+            today = dt.date.fromisoformat(args.now) if args.now else None
+            return run_listings(
+                args.root,
+                browser=args.browser,
+                dry_run=args.dry_run,
+                now=today,
+                fixture_1m=args.fixture_1m,
+                fixture_3m=args.fixture_3m,
+                captcha=args.captcha,
+                captcha_timeout=args.captcha_timeout,
+                port=args.port,
+                profile=args.profile,
+                launch_browser=not args.no_launch,
+            )
         if args.command == "browser-login":
             from huchai.browser import DEFAULT_PROFILE, login
 

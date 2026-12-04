@@ -26,6 +26,30 @@ python3 -m huchai crawl --browser --dry-run      # 只看数字，不写文件
 - **必须有显示器**（云电脑的 VNC 桌面就是）。没有图形界面时脚本会退回 `--headless=new`，实测这种模式源站返回 HTTP 400，读不到数，那种情况请用下面的 `import`。
 - **不在 CI 里跑**。检测到 `CI` / `GITHUB_ACTIONS` 等会直接拒绝——数据中心的新浏览器正是这道墙存在的理由。
 
+### 小区挂牌增速（本机浏览器，每周一次）
+
+这是另一份数据，不写 `fangdi.json`，也不改网签。数字来自二手房**房源查询**，筛的是**普陀区 / 曹杨板块**（板块，不是把「曹杨新村」当作小区名去搜）。挂牌时间分别查「1个月」和「3个月」，翻完所有页。
+
+在有显示器的电脑上跑（云电脑的 VNC 即可）。用的是和网签同一份 Chrome profile：`~/.huchai/chrome-profile`（用户 `box` 的机器上就是 `/home/box/.huchai/chrome-profile`）。**不要放进 GitHub Actions。** 检测到 `CI` / `GITHUB_ACTIONS` 会直接拒绝。
+
+```bash
+python3 -m huchai listings --browser --dry-run          # 只打印，不写文件
+python3 -m huchai listings --browser                    # 写入 data/listings/caoyang-查询日.json，并重新生成小区页
+python3 -m huchai listings --browser --captcha exit     # 一遇到验证码就停，不等待
+```
+
+默认 `--captcha wait`：页面若是验证码、人机验证、412 或拦截页，先在终端打出一行
+
+```text
+CAPTCHA: waiting for human in Chrome window
+```
+
+然后最多等 10 分钟（`--captcha-timeout`，单位秒）。请到那个看得见的 Chrome 窗口里自己做完，命令会继续翻页。爬虫**不会**识别、代点、OCR 或绕过验证码。超时，或者你选了 `--captcha exit`，命令以非 0 退出（验证码是退出码 2），并在报错里给出截图路径，文件在 `~/.huchai/captcha/`。窗口留着，做完再重跑同一条命令。
+
+跑完后看新文件里的「候选」。新达到热度的小区（去重后近 1 个月至少 5 套，且倍数至少 1.5）**不会**自动进对外的小区信号，只记在「候选」里等人确认。已经在册的曹杨五村、曹杨九村、曹杨二村会更新数字。确认 `data/listings/`、`site/tiers/data.json` 和 `samples/m2/listing_backtest.md` 的变化后，自己提交。不要手改 `fangdi.json`。
+
+建议每周在这台有桌面的机器上跑一次，和网签那次手动更新放在一起做。定时任务仍然只试网签接口，不会跑这条命令。
+
 ### 在 GitHub 上录入
 
 合并进 `main`，并且 Actions 有写权限之后：
@@ -88,7 +112,7 @@ python3 -m huchai crawl
 | `snapshots/index.json` | 历史目录 |
 | `site/` | 静态页的源文件 |
 | `site/tiers/` | 小区信号页。`data.json` 由 `python3 -m huchai volume` 生成 |
-| `data/listings/` | 网上房地产挂牌的手工录入。每个查询日一份 JSON，`huchai volume` 读最新的一份 |
+| `data/listings/` | 曹杨板块挂牌。每个查询日一份 JSON，由本机 `huchai listings --browser` 写入或手工录入。`huchai volume` 只读最新一份里已核过的小区 |
 | `huchai/` | 爬虫、录入、合并、信号和站点构建。只用 Python 标准库 |
 
 一份快照里：

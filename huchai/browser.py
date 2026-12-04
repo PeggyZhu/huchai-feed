@@ -106,7 +106,44 @@ def _headless_flags() -> list[str]:
     return []
 
 
-def launch(port: int, profile: Path, *, url: str = PAGE_URL) -> subprocess.Popen:
+def chrome_args(
+    binary: str,
+    port: int,
+    profile: Path,
+    url: str,
+    *,
+    headless: bool | None = None,
+) -> list[str]:
+    """Build the Chrome command.
+
+    `headless=None` keeps the net-sign default: headless only when the machine
+    has no display at all. Callers that need a person to see a captcha pass
+    `headless=False`. This does not add a fingerprint or a challenge bypass.
+    """
+    if headless is None:
+        flags = _headless_flags()
+    elif headless:
+        flags = ["--headless=new"]
+    else:
+        flags = []
+    return [
+        binary,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        *flags,
+        url,
+    ]
+
+
+def launch(
+    port: int,
+    profile: Path,
+    *,
+    url: str = PAGE_URL,
+    headless: bool | None = None,
+) -> subprocess.Popen:
     binary = find_chrome()
     if binary is None:
         raise SourceError(
@@ -114,15 +151,7 @@ def launch(port: int, profile: Path, *, url: str = PAGE_URL) -> subprocess.Popen
             f'  chrome --remote-debugging-port={port} --user-data-dir="{profile}" {url}'
         )
     profile.mkdir(parents=True, exist_ok=True)
-    command = [
-        binary,
-        f"--remote-debugging-port={port}",
-        f"--user-data-dir={profile}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        *_headless_flags(),
-        url,
-    ]
+    command = chrome_args(binary, port, profile, url, headless=headless)
     print("正在启动浏览器窗口：")
     print("  " + " ".join(command))
     process = subprocess.Popen(
