@@ -119,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         default="614bbaf257063723",
         help="all = 普陀全部 9 个板块；district = 普陀全区一次查询按小区分组；或逗号分隔的板块 id",
     )
+    listings.add_argument("--checkpoint-dir", type=Path, default=None, help="检查点目录，默认 ~/.huchai/listings-checkpoints")
+    listings.add_argument("--no-resume", action="store_true", help="忽略已有检查点并重抓")
+    listings.add_argument("--page-interval", type=float, default=1.0, help="翻页间隔秒数，默认 1.0")
     listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
     listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
 
@@ -196,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 launch_browser=not args.no_launch,
                 plates=args.plates,
+                checkpoint_dir=args.checkpoint_dir,
+                no_resume=args.no_resume,
+                page_interval=args.page_interval,
             )
         if args.command == "browser-login":
             from huchai.browser import DEFAULT_PROFILE, login

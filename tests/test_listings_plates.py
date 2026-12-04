@@ -96,6 +96,12 @@ class GateSource:
     def reveal(self, _time_label, _page):
         self.reveals += 1
 
+    def reconnect(self):
+        return None
+
+    def page_blocked(self):
+        return False
+
     def screenshot(self):
         self.shots += 1
         return "/tmp/shot.png"
@@ -108,6 +114,7 @@ class FakeSource:
         self.human_queries = 0
         self.leave_open = False
         self.events = []
+        self.reject_first = False
 
     def start(self, _policy):
         return None
@@ -126,6 +133,10 @@ class FakeSource:
         self.events.append("wait")
 
     def fetch(self, time_label, page):
+        if self.reject_first:
+            self.reject_first = False
+            self.events.append("fetch400")
+            return 400, "\r\n\r\n"
         key = (self.plate, time_label, page)
         if key not in self.payloads:
             raise AssertionError(f"missing payload for {key}")
@@ -134,6 +145,12 @@ class FakeSource:
 
     def reveal(self, _time_label, _page):
         return None
+
+    def reconnect(self):
+        return None
+
+    def page_blocked(self):
+        return False
 
     def screenshot(self):
         return "/tmp/shot.png"
@@ -232,7 +249,7 @@ class PlateTests(unittest.TestCase):
             self.assertEqual(changfeng_doc["小区"], [])
             self.assertEqual([item["小区"] for item in changfeng_doc["候选"]], ["长风新村"])
 
-    def test_crawl_plates_waits_for_human_submit_before_fetch(self):
+    def test_crawl_plates_session_valid_needs_no_code_and_a_400_opens_the_gate(self):
         caoyang = resolve_plates("614bbaf257063723")[0]
         changfeng = resolve_plates("0abba635c472ca8c")[0]
         payloads = {
@@ -256,11 +273,27 @@ class PlateTests(unittest.TestCase):
                 log=lambda _msg: None,
             )
             self.assertEqual(code, 0)
-            self.assertGreaterEqual(len(source.events), 3)
-            self.assertEqual(source.events[0], "human")
-            self.assertEqual(source.events[1], "wait")
-            self.assertEqual(source.events[2][0], "fetch")
-            self.assertEqual(source.human_queries, 1)
+            self.assertEqual(source.human_queries, 0)
+            self.assertEqual(source.events[0][0], "fetch")
+
+        source2 = FakeSource(payloads)
+        source2.reject_first = True
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data" / "listings").mkdir(parents=True)
+            code, _ = crawl_plates(
+                root,
+                source2,
+                [caoyang, changfeng],
+                policy=policy([]),
+                query_date="2026-12-04",
+                dry_run=False,
+                log=lambda _msg: None,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(source2.events[:3], ["fetch400", "human", "wait"])
+            self.assertEqual(source2.events[3][0], "fetch")
+            self.assertEqual(source2.human_queries, 1)
 
     def test_prefix_error_on_one_plate_keeps_other_plate_and_returns_1(self):
         caoyang = resolve_plates("614bbaf257063723")[0]
