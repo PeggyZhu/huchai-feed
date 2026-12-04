@@ -6,7 +6,25 @@
 
 ## 怎么更新数据
 
-自动抓取目前过不了网上房地产的拦截（HTTP 412），所以每周定时任务会失败，`fangdi.json` 保持上次成功的版本。要更新数字，用下面三种办法里的一种。三种都走同一套合并：追加单日、更新 `fangdi.json`、写下 `snapshots/写入日.json`。不会覆盖没有 `origin` 的人工收录，也不会改已经标成完整月的数字（例如 2026-10 的 24653）。套数从你自己打开的页面上读，不要猜。
+自动抓取目前过不了网上房地产的拦截（HTTP 412），所以每周定时任务会失败，`fangdi.json` 保持上次成功的版本。要更新数字，用下面四种办法里的一种。四种都走同一套合并：追加单日、更新 `fangdi.json`、写下 `snapshots/写入日.json`。不会覆盖没有 `origin` 的人工收录，也不会改已经标成完整月的数字（例如 2026-10 的 24653）。套数从你自己打开的页面上读，不要猜。
+
+### 在云电脑上用浏览器直接读（不用手输，也不用过验证）
+
+验证码挡的是**没有真实浏览器的请求**。云电脑自带的 Chrome 有显示器，页面自己就跑过了那层挑战——实测新开一个 profile、不点任何东西，页面就能出成交数。所以这条路径在你的机器上不需要你手动做任何验证：
+
+```bash
+python3 -m huchai crawl --browser                # 读昨日套数并写快照
+python3 -m huchai crawl --browser --dry-run      # 只看数字，不写文件
+```
+
+命令启动本机 Chrome，等页面自己加载完，然后在**页面里**发那一次请求，把套数和面积读出来。有变化才写 `fangdi.json` 和 `snapshots/`，合并规则和 `import` 完全一致。
+
+如果哪天页面真的停下来要验证（profile 过期、源站改规则），命令会停下来等你：切到那个 Chrome 窗口做完，它会自己继续。`python3 -m huchai browser-login` 可以只做这一步、先确认会话可用。
+
+注意两点：
+
+- **必须有显示器**（云电脑的 VNC 桌面就是）。没有图形界面时脚本会退回 `--headless=new`，实测这种模式源站返回 HTTP 400，读不到数，那种情况请用下面的 `import`。
+- **不在 CI 里跑**。检测到 `CI` / `GITHUB_ACTIONS` 等会直接拒绝——数据中心的新浏览器正是这道墙存在的理由。
 
 ### 在 GitHub 上录入
 
@@ -108,12 +126,16 @@ python3 -m unittest discover -s tests -v
 python3 -m huchai import --deals 697 --date 2026-11-13 --dry-run
 python3 -m huchai crawl --dry-run
 python3 -m huchai crawl --fixture tests/fixtures/sell_ok.json --now 2026-11-14 --dry-run
+python3 -m huchai crawl --browser --dry-run
+python3 -m huchai browser-login
 python3 -m huchai build --out dist
 python3 -m huchai preview
 python3 -m huchai volume
 ```
 
-`--dry-run` 只打印将要写入的快照。`--fixture` 用本地 JSON 代替网络，方便不访问源站做检查。真正写入时去掉 `--dry-run`。`python3 -m huchai volume` 用贝壳套数和 M2 样本重写 `site/tiers/data.json` 与 `samples/m2/volume_backtest.md`。
+`--dry-run` 只打印将要写入的快照。`--fixture` 用本地 JSON 代替网络，方便不访问源站做检查。真正写入时去掉 `--dry-run`。`python3 -m huchai volume` 用贝壳套数和 M2 样本重写 `site/tiers/data.json` 与 `samples/m2/volume_backtest.md`，顺带重写 `samples/m2/listing_backtest.md`。
+
+`--browser` 走的是本机 Chrome 的调试接口（`huchai/cdp.py` 里一个只用标准库的小客户端），所以也不装第三方包。它需要本机有 Chrome 或 Chromium，并且有可用的显示器——云电脑的 VNC 桌面就行。没有 `DISPLAY` 时会自动加 `--headless=new`，但实测 headless 下源站返回 HTTP 400，读不到数，那种情况请继续用 `import`。`tests/test_browser_smoke.py` 会用真 Chrome 跑一遍本地假页面，CI 里自动跳过。
 
 预览地址是 `http://127.0.0.1:8765/`。页面里的 JSON 和样式都是相对路径，放在 `/huchai-feed/` 子路径下也同样能打开。
 
@@ -135,6 +157,8 @@ python3 -m huchai volume
 从这台环境访问 `https://www.fangdi.com.cn/`、二手房频道页和昨日成交接口，TLS 能连上，但响应都是 **HTTP 412**。响应体是瑞数挑战页（含 `$_ts` 脚本，并下发 cookie `UA1L1zGonajvO`），不是成交 JSON。爬虫发现这种响应就退出，不去执行挑战脚本，也不伪造浏览器指纹。
 
 GitHub 托管的 Actions 跑在数据中心，很大概率遇到同一堵墙。那时候 workflow 会红，仓库里的数字保持上次成功的版本。不要为了让 CI 变绿去绕过这道拦截。
+
+所以「不想再手输」这件事在云电脑上直接就能解决，见上面「在云电脑上用浏览器直接读」：有显示器的 Chrome 自己就能过那层挑战，`crawl --browser` 读到的就是同一份公开数字。它不碰挑战脚本，也不进 CI。
 
 ## 合并后要做的一次设置
 

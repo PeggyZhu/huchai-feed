@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from huchai.errors import SourceBlocked
 
 COUNT_KEYS = ("sellcount", "count", "deals", "cjts", "signcount", "housecount")
-AREA_KEYS = ("sellarea", "area", "cjmj")
-AMOUNT_KEYS = ("sellmoney", "totalprice", "cjje", "amount")
+AREA_KEYS = ("sellarea", "sellsumarea", "area", "cjmj")
+AMOUNT_KEYS = ("sellmoney", "sellsumprice", "totalprice", "cjje", "amount")
 DATE_KEYS = ("date", "selldate", "tradedate", "yesterday", "signdate", "countdate")
 WRAPPERS = ("data", "result", "obj", "rows")
 

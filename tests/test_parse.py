@@ -19,6 +19,19 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(observed.deals, 1071)
         self.assertEqual(observed.area, 84122.73)
 
+    def test_live_endpoint_shape_with_sellsum_prefix(self):
+        # The live endpoint answers with sellsum* names, not sell*.
+        observed = parse_observation(
+            {
+                "sellsumprice": 1820811213.43,
+                "sellsumarea": 54560.82,
+                "sellcount": 667,
+            },
+            today=TODAY,
+        )
+        self.assertEqual(observed.deals, 667)
+        self.assertEqual(observed.area, 54560.82)
+
     def test_wrapped_payload_and_explicit_date(self):
         observed = parse_observation(
             {"data": {"sellCount": 800, "date": "2026/11/12", "sellmoney": 12}},
