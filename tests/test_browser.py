@@ -267,6 +267,22 @@ class BrowserTransportTests(unittest.TestCase):
         with self.assertRaises(SourceError):
             transport.ensure_session()
 
+    def test_a_page_that_already_works_never_asks_for_a_captcha(self):
+        port = self.serve(self.fake_page(challenge=False))
+        prompts = []
+        transport = BrowserTransport(
+            port=port,
+            profile=__import__("pathlib").Path("/tmp/none"),
+            auto_launch=False,
+            sleep=lambda _s: None,
+            settle_polls=2,
+            prompt=prompts.append,
+        )
+        connection = transport.ensure_session()
+        self.addCleanup(connection.close)
+        self.assertFalse(any("验证" in str(text) for text in prompts), prompts)
+        self.assertFalse(transport.awaiting_human)
+
     def test_blocked_detection_reads_the_tab_state(self):
         self.assertTrue(looks_blocked({"challenge": True, "snippet": ""}))
         self.assertFalse(looks_blocked({"challenge": False, "snippet": "二手房"}))

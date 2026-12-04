@@ -204,6 +204,8 @@ class BrowserTransport:
         profile: Path = DEFAULT_PROFILE,
         login_timeout: float = 300,
         poll: float = 2.0,
+        settle: float = 1.5,
+        settle_polls: int = 6,
         sleep=time.sleep,
         prompt=print,
         auto_launch: bool = True,
@@ -214,6 +216,8 @@ class BrowserTransport:
         self.profile = Path(profile)
         self.login_timeout = login_timeout
         self.poll = poll
+        self.settle = settle
+        self.settle_polls = settle_polls
         self.sleep = sleep
         self.prompt = prompt
         self.auto_launch = auto_launch
@@ -252,12 +256,18 @@ class BrowserTransport:
 
         connection = self._connect()
         state = page_state(connection)
-        if not looks_blocked(state) and on_site(state, self.page_url):
-            return connection
-
         if not on_site(state, self.page_url):
             connection.call("Page.navigate", {"url": self.page_url})
             self.sleep(1.0)
+
+        # A real browser often gets through the wall on its own: the challenge
+        # runs, solves itself, and the page renders. Only ask a person to step
+        # in when that actually failed, so a machine that needs nothing does
+        # not tell you to go solve a captcha you cannot see.
+        for _ in range(self.settle_polls):
+            if self._ready(connection):
+                return connection
+            self.sleep(self.settle)
 
         self.awaiting_human = True
         self.prompt(
@@ -289,6 +299,8 @@ class BrowserTransport:
     def _ready(self, connection: CdpConnection) -> bool:
         state = page_state(connection)
         if looks_blocked(state):
+            return False
+        if not on_site(state, self.page_url):
             return False
         try:
             read_counts(connection, self.api_url)
