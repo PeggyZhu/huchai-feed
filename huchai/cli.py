@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
 
     listings = sub.add_parser(
         "listings",
-        help="用本机可见 Chrome 读曹杨板块挂牌增速；不在 CI 里跑，不过验证码",
+        help="用本机可见 Chrome 读普陀板块挂牌增速；不在 CI 里跑，不过验证码",
     )
     listings.add_argument("--root", type=Path, default=Path("."))
     listings.add_argument("--dry-run", action="store_true", help="读完并打印，不写文件，也不跑 volume")
@@ -113,6 +113,11 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=600,
         help="--captcha wait 最多等多少秒，默认 600。超时后停并留下截图",
+    )
+    listings.add_argument(
+        "--plates",
+        default="614bbaf257063723",
+        help="all = 普陀全部 9 个板块；district = 普陀全区一次查询按小区分组；或逗号分隔的板块 id",
     )
     listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
     listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
@@ -190,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
                 port=args.port,
                 profile=args.profile,
                 launch_browser=not args.no_launch,
+                plates=args.plates,
             )
         if args.command == "browser-login":
             from huchai.browser import DEFAULT_PROFILE, login
