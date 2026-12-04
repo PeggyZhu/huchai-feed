@@ -1,11 +1,13 @@
 {
   "updated": "2026-12-04",
-  "asOf": "2026-11-30",
-  "source": "网上房地产（维护者录入的二手房网签，含商业、车位）",
+  "asOf": "2026-12-03",
+  "source": "网上房地产（fangdi.com.cn 二手房昨日网签，含商业、车位）",
   "mtd": {
-    "deals": 26499,
-    "yoy": 15.5,
-    "through": "2026-11-30"
+    "deals": null,
+    "yoy": null,
+    "through": "2026-12-03",
+    "partial": true,
+    "note": "只收录到 2026-12-03 一天，一天不能当成月内累计。"
   },
   "monthly": [
     {
@@ -96,9 +98,18 @@
       "deals": 1338,
       "sourced": true,
       "note": "含商业，11月第三次突破1300套（新浪等引）。"
+    },
+    {
+      "key": "2026-12-03",
+      "deals": 667,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 54560.82,
+      "amountYuan": 1820811213.43
     }
   ],
   "writer": "huchai-feed",
-  "ingest": "import",
+  "ingest": "crawl",
   "endpoint": "https://www.fangdi.com.cn/oldhouse/getSHYesterdaySell.action"
 }
