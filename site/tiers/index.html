@@ -349,7 +349,8 @@
       if (!plates || !plates.length) return;
       plates.forEach((plate) => {
         const card = el("article", "listing-card");
-        card.append(el("h2", null, "挂牌增速 · " + plate.板块 + "（候选，待人工确认）"));
+        const hasApproved = plate.小区 && plate.小区.length;
+        card.append(el("h2", null, "挂牌增速 · " + plate.板块 + (hasApproved ? "（已核小区 + 候选待人工确认）" : "（候选，待人工确认）")));
         const board = plate.板块层 || {};
         card.append(el(
           "p",
@@ -357,8 +358,13 @@
           "截至 " + plate.查询日 + " 的挂牌存量。板块层：" + board.近1个月 + " 对 " + board.前2个月
             + "（未去重），去重后 " + board.去重近1个月 + " 对 " + board.去重前2个月
             + "（倍数 " + board.去重倍数 + "×）。未归入小区：近 1 个月 " + plate.未归入.近1个月
-            + "、前 2 个月 " + plate.未归入.前2个月 + "。这些候选没有进入已核小区信号。"
+            + "、前 2 个月 " + plate.未归入.前2个月 + "。" + (hasApproved ? "已核小区由人工确认；下面的候选没有进入已核小区信号。" : "这些候选没有进入已核小区信号。")
         ));
+        if (hasApproved) {
+          card.append(el("h3", null, "已核小区"));
+          card.append(listingTable(plate.小区));
+          card.append(el("h3", null, "候选"));
+        }
         if (plate.候选 && plate.候选.length) {
           card.append(listingTable(plate.候选.map((row) => Object.assign({}, row, {
             小区: row.键类型 && row.键类型 !== "名称" ? row.小区 + "（地址推定）" : row.小区,
@@ -368,6 +374,43 @@
         }
         document.getElementById("listings").append(card);
       });
+    }
+
+    function renderApprovalReview(review) {
+      if (!review || !review.核验 || !review.核验.length) return;
+      const card = el("article", "listing-card");
+      card.append(el("h2", null, "已核小区的公告核验（" + review.核验日 + "）"));
+      if (review.移除规则) card.append(el("p", "listing-note", review.移除规则));
+      const table = el("table", "listing-table");
+      const head = el("tr");
+      ["板块", "小区", "状态", "公告类型", "公告日", "来源", "标注"].forEach((text) => head.append(el("th", null, text)));
+      table.append(head);
+      review.核验.forEach((item) => {
+        const tr = el("tr");
+        [item.板块, item.小区, item.状态, item.公告类型 || "未见公告", item.公告日 || "—"].forEach((text) => tr.append(el("td", null, text)));
+        const cell = el("td");
+        (item.来源URL ? [item.来源URL] : []).concat(item.其他来源 || []).forEach((url) => {
+          const safe = safeUrl(url);
+          if (!safe) return;
+          const link = el("a", null, "来源");
+          link.href = safe;
+          link.target = "_blank";
+          link.rel = "noopener";
+          cell.append(link);
+          cell.append(document.createTextNode(" "));
+        });
+        if (!cell.childNodes.length) cell.textContent = "—";
+        tr.append(cell);
+        tr.append(el("td", null, item.标注 || ""));
+        table.append(tr);
+      });
+      const scroll = el("div", "scroll");
+      scroll.append(table);
+      card.append(scroll);
+      const removed = review.已公告移除 || [];
+      card.append(el("p", "listing-note", "已公告移除：" + (removed.length
+        ? removed.map((x) => x.小区 + "（" + x.公告日 + "）").join("、") : "无") + "。"));
+      document.getElementById("listings").append(card);
     }
 
     function renderListingInline(row) {
@@ -481,6 +524,7 @@
 
       renderListings(data.挂牌信号);
       renderOtherPlates(data.挂牌信号 && data.挂牌信号.其他板块);
+      renderApprovalReview(data.挂牌信号 && data.挂牌信号.小区核验);
 
       const rules = document.getElementById("rules");
       const box = el("details", "panel");
