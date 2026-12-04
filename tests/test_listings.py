@@ -206,6 +206,41 @@ class ListingArtifactTests(unittest.TestCase):
         self.assertIn("挂牌增速", html)
         self.assertIn('id="listings"', html)
 
+    def test_other_plates_load_as_candidates_only_and_leave_approved_alone(self):
+        data = json.loads((ROOT / "site" / "tiers" / "data.json").read_text(encoding="utf-8"))
+        signal = data["挂牌信号"]
+        self.assertEqual(len(signal["小区"]), 3)
+        plates = {item["slug"]: item for item in signal["其他板块"]}
+        self.assertEqual(set(plates), {"changshou", "changzheng", "guangxin"})
+        self.assertEqual([row["小区"] for row in plates["changzheng"]["候选"]], ["建德花园"])
+        self.assertEqual(plates["changshou"]["候选"], [])
+        approved = {row["小区"] for row in signal["小区"]}
+        for plate in plates.values():
+            self.assertFalse(approved & {row["小区"] for row in plate["候选"]})
+
+    def test_other_plate_loader_takes_newest_file_and_skips_caoyang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "data" / "listings"
+            directory.mkdir(parents=True)
+            board = {"近1个月": 6, "前2个月": 8, "去重近1个月": 5, "去重前2个月": 6}
+            old = {"板块": "甲板块", "查询日": "2026-11-01", "板块层": board, "候选": []}
+            new = {
+                "板块": "甲板块",
+                "查询日": "2026-12-05",
+                "板块层": board,
+                "候选": [{"小区": "甲苑", "近1个月": 5, "前2个月": 2, "未去重近1个月": 5, "未去重前2个月": 2, "倍数": "5.00"}],
+                "未归入": {"近1个月": 1, "前2个月": 2},
+            }
+            (directory / "jia-2026-11-01.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+            (directory / "jia-2026-12-05.json").write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+            (directory / "caoyang-2026-12-04.json").write_text("{}", encoding="utf-8")
+            from huchai.listings import load_other_plates
+
+            plates = load_other_plates(Path(tmp))
+            self.assertEqual([p["slug"] for p in plates], ["jia"])
+            self.assertEqual(plates[0]["查询日"], "2026-12-05")
+            self.assertEqual(plates[0]["候选"][0]["倍数"], "5.00")
+
 
 if __name__ == "__main__":
     unittest.main()
