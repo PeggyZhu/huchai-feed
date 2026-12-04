@@ -134,8 +134,9 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(rows[0].floors, "6")
         self.assertEqual(rows[0].area, "52.30")
         self.assertEqual(assign_community(rows[0].address), "曹杨五村")
-        self.assertEqual(assign_community(rows[2].address), None)
-        self.assertEqual(assign_community(rows[3].address), None)
+        # 路+弄 now becomes a pseudo-小区 key; a bare road stays unassigned.
+        self.assertEqual(assign_community(rows[2].address), "兰溪路241弄")
+        self.assertEqual(assign_community(rows[3].address), "曹杨路2170弄")
         self.assertEqual(assign_community("曹杨新村3号"), "曹杨新村")
         self.assertFalse(is_listing_blocked(200, text))
         self.assertEqual(normalize_area(rows[0].area), "52.3")
@@ -148,7 +149,7 @@ class ParseTests(unittest.TestCase):
         rows = load_rows(FIXTURES / "one_month.tsv")
         self.assertEqual(len(rows), 10)
         self.assertEqual(rows[0].community, "曹杨五村")
-        self.assertIsNone(rows[-1].community)
+        self.assertEqual(rows[-1].community, "兰溪路1弄")
 
     def test_json_html_view_and_disagreement_on_the_total(self):
         html = listing_html([("曹杨九村1号", "一室", "南", "6", "40")])
@@ -181,9 +182,9 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(assign_community("上海市普陀区曹杨五村120号201室"), "曹杨五村")
         self.assertEqual(assign_community("桂巷新村5号"), "桂巷新村")
         self.assertEqual(assign_community("香山苑"), "香山苑")
-        self.assertIsNone(assign_community("兰溪路241弄"))
+        self.assertEqual(assign_community("兰溪路241弄"), "兰溪路241弄")
         self.assertIsNone(assign_community("枫桥路"))
-        self.assertIsNone(assign_community("曹杨路2170弄"))
+        self.assertEqual(assign_community("曹杨路2170弄"), "曹杨路2170弄")
         self.assertIsNone(assign_community("曹杨板块"))
         self.assertIsNone(assign_community("普陀区曹杨"))
 
@@ -327,12 +328,13 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(document["候选"][0]["前2个月"], 2)
         self.assertEqual(document["候选"][0]["倍数"], "5.00")
         self.assertEqual(document["候选"][0]["状态"], "待人工确认")
-        self.assertEqual([row["小区"] for row in document["其他小区"]], ["曹杨四村"])
+        self.assertEqual([row["小区"] for row in document["其他小区"]], ["曹杨四村", "枫桥路8弄"])
+        self.assertEqual(document["其他小区"][1]["键类型"], "路弄")
         self.assertEqual(document["其他小区"][0]["状态"], "未达热度")
         self.assertEqual(document["板块层"]["近1个月"], 10)
         self.assertEqual(document["板块层"]["前2个月"], 8)
-        self.assertEqual(document["未归入"]["近1个月"], 1)
-        self.assertEqual(document["未归入"]["坐落"], ["兰溪路1弄", "枫桥路8弄"])
+        self.assertEqual(document["未归入"]["近1个月"], 0)
+        self.assertEqual(document["未归入"]["坐落"], [])
         self.assertIn("不是把曹杨新村当作小区名称", "".join(document["限制"]))
 
     def test_approved_village_with_no_older_listings_is_left_out(self):

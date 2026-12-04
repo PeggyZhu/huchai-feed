@@ -151,7 +151,9 @@ def load_other_plates(root: Path) -> list[dict]:
         candidates = []
         for raw in doc.get("候选") or []:
             row = _row(raw, len(candidates))
-            candidates.append({**row, "状态": raw.get("状态") or "待人工确认"})
+            candidates.append(
+                {**row, "状态": raw.get("状态") or "待人工确认", "键类型": raw.get("键类型") or "名称"}
+            )
         unassigned = doc.get("未归入") or {}
         plates.append(
             {
@@ -270,9 +272,11 @@ def listing_report(document: dict) -> str:
             f"未归入小区：近 1 个月 {plate['未归入']['近1个月']}、前 2 个月 {plate['未归入']['前2个月']}。"
         )
         if plate["候选"]:
-            lines.extend(["", "| 候选小区 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- |"])
+            lines.extend(["", "| 候选小区 | 键类型 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- | --- |"])
             for row in plate["候选"]:
-                lines.append(f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |")
+                lines.append(
+                    f"| {row['小区']} | {row.get('键类型', '名称')} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |"
+                )
         else:
             lines.append("")
             lines.append("没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。")

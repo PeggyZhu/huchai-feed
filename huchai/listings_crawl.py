@@ -74,6 +74,36 @@ _COMMUNITY = re.compile(
     r"|[\u4e00-\u9fff]{2,12}(?:新村|小区|公寓|大楼|花园)"
     r"|[\u4e00-\u9fff]{2,10}(?:苑|园|坊)"
 )
+# Fallback recogniser (used only when the original patterns above find nothing).
+_NON_ROAD = "(?![路街弄号巷道])"
+_VILLAGE_NUM = re.compile(rf"(?:{_NON_ROAD}[\u4e00-\u9fff]){{2}}[一二三四五六七八九十]村")
+_BIG_BUILDING = re.compile(rf"(?:{_NON_ROAD}[\u4e00-\u9fff]){{2,4}}大厦")
+# Named estates seen in 2026-12-05 光新/长征/长寿 listings. Matched only at the start
+# of the 坐落 or right after a "-", and phase suffixes (一期, 二期…) fold into the estate.
+NAMED_ESTATES = (
+    "祥和名邸",
+    "阳光世家",
+    "象源丽都",
+    "中星海上名庭",
+    "上河湾",
+    "华侨城",
+    "河滨围城",
+    "世纪之门",
+    "浅水湾恺悦名城",
+    "上海香溢花城",
+    "中海臻如府",
+    "中远两湾城",
+    "品尊国际",
+    "宝华城市之星",
+    "汪家井",
+    "龚家宅",
+    "申兴华庭",
+    "月亮湾",
+    "中宁别墅",
+)
+_NAMED_ESTATE = re.compile("(?:^|-)(" + "|".join(re.escape(name) for name in NAMED_ESTATES) + ")")
+_ROAD_LANE = re.compile(r"((?:(?![路街弄号巷道])[\u4e00-\u9fff0-9]){1,12}?(?:路|街|大道|公路))(\d+(?:-\d+)?)弄")
+_ROAD_NO = re.compile(r"((?:(?![路街弄号巷道])[\u4e00-\u9fff0-9]){1,12}?(?:路|街|大道|公路))(\d+(?:-\d+)?)号")
 _TOTAL = re.compile(r"共\s*(\d+)\s*条")
 _FLOOR_ONLY = re.compile(r"^(?:共)?(\d+)层?$")
 _FLOOR_OF = re.compile(r"共(\d+)层")
@@ -200,6 +230,42 @@ def require_visible_desktop() -> None:
         )
 
 
+def _fallback_community(text: str) -> str | None:
+    """Second pass for text the original patterns could not name.
+
+    1. 地名+一…十+村 (宜川三村, 甘泉一村 …), also when the rest is masked.
+    2. A listed estate name; phases fold into the estate.
+    3. A named 大厦.
+    4. A complete 路+弄 or 路+号 becomes a pseudo-小区 key such as 长寿路800弄.
+    A road alone, a road with a masked number, and truncated names stay unassigned.
+    """
+    match = _VILLAGE_NUM.search(text)
+    if match:
+        return match.group(0)
+    match = _NAMED_ESTATE.search(text)
+    if match:
+        return match.group(1)
+    match = _BIG_BUILDING.search(text)
+    if match:
+        return match.group(0)
+    match = _ROAD_LANE.search(text)
+    if match:
+        return f"{match.group(1)}{match.group(2)}弄"
+    match = _ROAD_NO.search(text)
+    if match:
+        return f"{match.group(1)}{match.group(2)}号"
+    return None
+
+
+def key_kind(name: str) -> str:
+    """名称 for a recognised 小区 name, 路弄 / 路号 for a pseudo key."""
+    if re.search(r"(?:路|街|大道|公路)\d+(?:-\d+)?弄$", name):
+        return "路弄"
+    if re.search(r"(?:路|街|大道|公路)\d+(?:-\d+)?号$", name):
+        return "路号"
+    return "名称"
+
+
 def assign_community(address: str) -> str | None:
     """Name a row only when the text itself contains a 小区.
 
@@ -217,7 +283,7 @@ def assign_community(address: str) -> str | None:
             continue
         found.append(name)
     if not found:
-        return None
+        return _fallback_community(text)
     villages = [name for name in found if re.fullmatch(r"曹杨[一二三四五六七八九]村", name)]
     if villages:
         return villages[0]
@@ -760,6 +826,7 @@ def build_signal(
         hot = is_hot(record["近1个月"], record["前2个月"])
         extra = {
             **record,
+            "键类型": key_kind(name),
             "倍数": ratio_text(record["近1个月"], record["前2个月"]),
             "状态": "待人工确认" if hot else "未达热度",
         }
@@ -796,6 +863,11 @@ def build_signal(
         limits.insert(
             2,
             "曹杨新村公告日是 2026-08-26，正好压在 3 个月窗口的边上。这里看到的是公告之后挂牌是否加速，不是公告前后的成交对比。",
+        )
+    if any(key_kind(name) != "名称" for name in names):
+        limits.append(
+            "键类型为「路弄」「路号」的小区名是用地址里完整的「路+弄」或「路+号」推定的伪小区键（例如 长寿路800弄），"
+            "不是网站给出的小区名；只有路名、或路名后的门牌被遮挡的行仍然留在未归入。"
         )
     if skipped:
         limits.append(

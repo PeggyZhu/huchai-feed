@@ -360,7 +360,9 @@
             + "、前 2 个月 " + plate.未归入.前2个月 + "。这些候选没有进入已核小区信号。"
         ));
         if (plate.候选 && plate.候选.length) {
-          card.append(listingTable(plate.候选));
+          card.append(listingTable(plate.候选.map((row) => Object.assign({}, row, {
+            小区: row.键类型 && row.键类型 !== "名称" ? row.小区 + "（地址推定）" : row.小区,
+          }))));
         } else {
           card.append(el("p", "listing-note", "没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。"));
         }
