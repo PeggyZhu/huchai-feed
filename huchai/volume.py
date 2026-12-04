@@ -13,6 +13,7 @@ import json
 from fractions import Fraction
 from pathlib import Path
 
+from huchai.listings import attach_listings, build_listings_document, listing_report
 from huchai.notices.score import EXCLUDED_KINDS, INSIDE
 
 
@@ -624,7 +625,7 @@ def build_document(root: Path) -> dict:
                 "来源URL": row.get("来源URL"),
             }
         )
-    return {
+    document = {
         "更新日": COLLECTED_ON.isoformat(),
         "标题": "沪拆信号 · 小区",
         "免责声明": DISCLAIMER,
@@ -645,6 +646,7 @@ def build_document(root: Path) -> dict:
         "小区": communities,
         "已排除": excluded,
     }
+    return attach_listings(document, build_listings_document(root))
 
 
 def dump_text(document: dict) -> str:
@@ -825,4 +827,6 @@ def write_volume_artifacts(root: Path) -> tuple[Path, Path]:
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text(dump_text(document), encoding="utf-8")
     report.write_text(render_backtest(document), encoding="utf-8")
+    listing = root / "samples" / "m2" / "listing_backtest.md"
+    listing.write_text(listing_report(document), encoding="utf-8")
     return data, report

@@ -70,6 +70,7 @@ python3 -m huchai crawl
 | `snapshots/index.json` | 历史目录 |
 | `site/` | 静态页的源文件 |
 | `site/tiers/` | 小区信号页。`data.json` 由 `python3 -m huchai volume` 生成 |
+| `data/listings/` | 网上房地产挂牌的手工录入。每个查询日一份 JSON，`huchai volume` 读最新的一份 |
 | `huchai/` | 爬虫、录入、合并、信号和站点构建。只用 Python 标准库 |
 
 一份快照里：
@@ -127,7 +128,7 @@ python3 -m huchai volume
 - 信号：https://peggyzhu.github.io/huchai-feed/signals.json
 - 目录：https://peggyzhu.github.io/huchai-feed/snapshots/index.json
 
-页面是静态的，没有后端。网签页展示最新快照、月度和已收录单日的走势，以及相对上一份快照的变化。历史快照可以逐份打开。小区页列出公告匹配到的小区、程序证据和贝壳成交套数，按 2026-11-28 的套数规则给出档位或「未分档」。`fangdi.json` 和 `site/tiers/data.json` 都在仓库里，合并后也可以用 jsDelivr 按仓库文件取，例如 `https://cdn.jsdelivr.net/gh/PeggyZhu/huchai-feed@main/site/tiers/data.json`。页面本身不依赖这个 CDN，构建结果里用的是相对路径。
+页面是静态的，没有后端。网签页展示最新快照、月度和已收录单日的走势，以及相对上一份快照的变化。历史快照可以逐份打开。小区页列出公告匹配到的小区、程序证据和贝壳成交套数，按 2026-11-28 的套数规则给出档位或「未分档」。小区页上方还有一块「挂牌增速」：网上房地产曹杨板块查询日仍挂着的挂牌，按近 1 个月对比前 2 个月的月均。挂牌存量不是成交，所以单独一块，不写进成交字段，也不改档位。`fangdi.json` 和 `site/tiers/data.json` 都在仓库里，合并后也可以用 jsDelivr 按仓库文件取，例如 `https://cdn.jsdelivr.net/gh/PeggyZhu/huchai-feed@main/site/tiers/data.json`。页面本身不依赖这个 CDN，构建结果里用的是相对路径。
 
 ## 源站拦截（2026-11-14）
 
