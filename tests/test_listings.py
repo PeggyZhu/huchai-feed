@@ -212,7 +212,8 @@ class ListingArtifactTests(unittest.TestCase):
         self.assertEqual(len(signal["小区"]), 3)
         plates = {item["slug"]: item for item in signal["其他板块"]}
         self.assertEqual(set(plates), {"changshou", "changzheng", "guangxin"})
-        self.assertEqual([row["小区"] for row in plates["changzheng"]["候选"]], ["建德花园"])
+        self.assertEqual([row["小区"] for row in plates["changzheng"]["候选"]], ["建德花园", "金沙江路2299弄"])
+        self.assertEqual([row["键类型"] for row in plates["changzheng"]["候选"]], ["名称", "路弄"])
         self.assertEqual(plates["changshou"]["候选"], [])
         approved = {row["小区"] for row in signal["小区"]}
         for plate in plates.values():
