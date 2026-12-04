@@ -6,7 +6,21 @@
 
 ## 怎么更新数据
 
-自动抓取目前过不了网上房地产的拦截（HTTP 412），所以每周定时任务会失败，`fangdi.json` 保持上次成功的版本。要更新数字，用下面三种办法里的一种。三种都走同一套合并：追加单日、更新 `fangdi.json`、写下 `snapshots/写入日.json`。不会覆盖没有 `origin` 的人工收录，也不会改已经标成完整月的数字（例如 2026-10 的 24653）。套数从你自己打开的页面上读，不要猜。
+自动抓取目前过不了网上房地产的拦截（HTTP 412），所以每周定时任务会失败，`fangdi.json` 保持上次成功的版本。要更新数字，用下面四种办法里的一种。四种都走同一套合并：追加单日、更新 `fangdi.json`、写下 `snapshots/写入日.json`。不会覆盖没有 `origin` 的人工收录，也不会改已经标成完整月的数字（例如 2026-10 的 24653）。套数从你自己打开的页面上读，不要猜。
+
+### 在本机用浏览器里已经过掉的验证（不用再手输数字）
+
+验证码过不去的是**数据中心的请求**。你本机浏览器过完一次之后，会话存在 Chrome 的 profile 里，下面的命令直接复用它，从页面里发那一次请求，套数自己读出来：
+
+```bash
+python3 -m huchai browser-login          # 第一次：弹出 Chrome，你把验证做掉
+python3 -m huchai crawl --browser        # 之后：复用会话，读昨日套数并写快照
+python3 -m huchai crawl --browser --dry-run   # 只看数字，不写文件
+```
+
+`browser-login` 会把页面停在频道页等你，做完验证回车即可，会话留在 `~/.huchai/chrome-profile`。以后 `--browser` 通常不用再过验证；偶尔过期了，重跑一次 `crawl --browser`，它会等你在窗口里过掉再继续。
+
+这条路径**只在本机用**，检测到 `CI` / `GITHUB_ACTIONS` 会直接拒绝。它不执行挑战脚本，不改浏览器指纹，也不去解验证码——验证是你本人在真窗口里做的，脚本只是用你已经登录的会话读公开数字。CI 里请继续用下面的 `import`。
 
 ### 在 GitHub 上录入
 
@@ -70,6 +84,7 @@ python3 -m huchai crawl
 | `snapshots/index.json` | 历史目录 |
 | `site/` | 静态页的源文件 |
 | `site/tiers/` | 小区信号页。`data.json` 由 `python3 -m huchai volume` 生成 |
+| `data/listings/` | 网上房地产挂牌的手工录入。每个查询日一份 JSON，`huchai volume` 读最新的一份 |
 | `huchai/` | 爬虫、录入、合并、信号和站点构建。只用 Python 标准库 |
 
 一份快照里：
@@ -107,12 +122,16 @@ python3 -m unittest discover -s tests -v
 python3 -m huchai import --deals 697 --date 2026-11-13 --dry-run
 python3 -m huchai crawl --dry-run
 python3 -m huchai crawl --fixture tests/fixtures/sell_ok.json --now 2026-11-14 --dry-run
+python3 -m huchai crawl --browser --dry-run
+python3 -m huchai browser-login
 python3 -m huchai build --out dist
 python3 -m huchai preview
 python3 -m huchai volume
 ```
 
-`--dry-run` 只打印将要写入的快照。`--fixture` 用本地 JSON 代替网络，方便不访问源站做检查。真正写入时去掉 `--dry-run`。`python3 -m huchai volume` 用贝壳套数和 M2 样本重写 `site/tiers/data.json` 与 `samples/m2/volume_backtest.md`。
+`--dry-run` 只打印将要写入的快照。`--fixture` 用本地 JSON 代替网络，方便不访问源站做检查。真正写入时去掉 `--dry-run`。`python3 -m huchai volume` 用贝壳套数和 M2 样本重写 `site/tiers/data.json` 与 `samples/m2/volume_backtest.md`，顺带重写 `samples/m2/listing_backtest.md`。
+
+`--browser` 走的是本机 Chrome 的调试接口（`huchai/cdp.py` 里一个只用标准库的小客户端），所以也不装第三方包。它需要本机有 Chrome 或 Chromium；没有图形界面的机器会自动加 `--headless=new`，但没有窗口就没法过验证，那种情况请继续用 `import`。`tests/test_browser_smoke.py` 会用真 Chrome 跑一遍本地假页面，CI 里自动跳过。
 
 预览地址是 `http://127.0.0.1:8765/`。页面里的 JSON 和样式都是相对路径，放在 `/huchai-feed/` 子路径下也同样能打开。
 
@@ -127,13 +146,15 @@ python3 -m huchai volume
 - 信号：https://peggyzhu.github.io/huchai-feed/signals.json
 - 目录：https://peggyzhu.github.io/huchai-feed/snapshots/index.json
 
-页面是静态的，没有后端。网签页展示最新快照、月度和已收录单日的走势，以及相对上一份快照的变化。历史快照可以逐份打开。小区页列出公告匹配到的小区、程序证据和贝壳成交套数，按 2026-11-28 的套数规则给出档位或「未分档」。`fangdi.json` 和 `site/tiers/data.json` 都在仓库里，合并后也可以用 jsDelivr 按仓库文件取，例如 `https://cdn.jsdelivr.net/gh/PeggyZhu/huchai-feed@main/site/tiers/data.json`。页面本身不依赖这个 CDN，构建结果里用的是相对路径。
+页面是静态的，没有后端。网签页展示最新快照、月度和已收录单日的走势，以及相对上一份快照的变化。历史快照可以逐份打开。小区页列出公告匹配到的小区、程序证据和贝壳成交套数，按 2026-11-28 的套数规则给出档位或「未分档」。小区页上方还有一块「挂牌增速」：网上房地产曹杨板块查询日仍挂着的挂牌，按近 1 个月对比前 2 个月的月均。挂牌存量不是成交，所以单独一块，不写进成交字段，也不改档位。`fangdi.json` 和 `site/tiers/data.json` 都在仓库里，合并后也可以用 jsDelivr 按仓库文件取，例如 `https://cdn.jsdelivr.net/gh/PeggyZhu/huchai-feed@main/site/tiers/data.json`。页面本身不依赖这个 CDN，构建结果里用的是相对路径。
 
 ## 源站拦截（2026-11-14）
 
 从这台环境访问 `https://www.fangdi.com.cn/`、二手房频道页和昨日成交接口，TLS 能连上，但响应都是 **HTTP 412**。响应体是瑞数挑战页（含 `$_ts` 脚本，并下发 cookie `UA1L1zGonajvO`），不是成交 JSON。爬虫发现这种响应就退出，不去执行挑战脚本，也不伪造浏览器指纹。
 
 GitHub 托管的 Actions 跑在数据中心，很大概率遇到同一堵墙。那时候 workflow 会红，仓库里的数字保持上次成功的版本。不要为了让 CI 变绿去绕过这道拦截。
+
+所以「不想再手输」这件事只在本机解决，见上面「在本机用浏览器里已经过掉的验证」：验证由你本人在真窗口里做一次，`crawl --browser` 复用那个会话。它不碰挑战脚本，也不进 CI。
 
 ## 合并后要做的一次设置
 

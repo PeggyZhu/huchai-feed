@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from huchai.build_site import build_site
+from huchai.cdp import CdpError
 from huchai.crawl import run_crawl
 from huchai.errors import SourceBlocked, SourceError
 from huchai.ingest import run_import
@@ -26,6 +27,35 @@ def main(argv: list[str] | None = None) -> int:
     crawl.add_argument("--dry-run", action="store_true", help="请求并打印结果，不写文件")
     crawl.add_argument("--fixture", type=Path, help="用本地 JSON 代替网络请求")
     crawl.add_argument("--now", help="抓取日，上海日期 YYYY-MM-DD；默认是今天")
+    crawl.add_argument(
+        "--browser",
+        action="store_true",
+        help="用本机 Chrome 里已经过验证的会话去读，不在 CI 里跑",
+    )
+    crawl.add_argument("--port", type=int, default=9222, help="--browser 用的调试端口，默认 9222")
+    crawl.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="--browser 用的 Chrome profile 目录，默认 ~/.huchai/chrome-profile",
+    )
+    crawl.add_argument(
+        "--login-timeout",
+        type=float,
+        default=300,
+        help="--browser 等你过验证的秒数，默认 300",
+    )
+    crawl.add_argument("--no-launch", action="store_true", help="--browser 时不自动启动 Chrome")
+    crawl.add_argument(
+        "--page-url",
+        default=None,
+        help="--browser 用的频道页地址，默认是网上房地产官方页；只在自测时改",
+    )
+    crawl.add_argument(
+        "--api-url",
+        default=None,
+        help="--browser 用的昨日成交接口，默认是网上房地产官方接口；只在自测时改",
+    )
 
     incoming = sub.add_parser("import", help="用维护者录入的套数或 JSON 更新快照，不访问源站")
     incoming.add_argument("--root", type=Path, default=Path("."))
@@ -57,11 +87,37 @@ def main(argv: list[str] | None = None) -> int:
     volume = sub.add_parser("volume", help="从贝壳套数和 M2 样本生成小区页数据与回测")
     volume.add_argument("--root", type=Path, default=Path("."))
 
+    browser = sub.add_parser(
+        "browser-login",
+        help="打开本机 Chrome，过一次验证并把会话留在 profile 里；只在本地用",
+    )
+    browser.add_argument("--port", type=int, default=9222)
+    browser.add_argument("--profile", type=Path, default=None)
+    browser.add_argument("--login-timeout", type=float, default=300)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "crawl":
             today = dt.date.fromisoformat(args.now) if args.now else None
-            return run_crawl(args.root, dry_run=args.dry_run, fixture=args.fixture, now=today)
+            transport = None
+            if args.browser:
+                from huchai.browser import DEFAULT_PROFILE, BrowserTransport
+
+                transport = BrowserTransport(
+                    port=args.port,
+                    profile=args.profile or DEFAULT_PROFILE,
+                    login_timeout=args.login_timeout,
+                    auto_launch=not args.no_launch,
+                    page_url=args.page_url,
+                    api_url=args.api_url,
+                )
+            return run_crawl(
+                args.root,
+                dry_run=args.dry_run,
+                fixture=args.fixture,
+                now=today,
+                transport=transport,
+            )
         if args.command == "import":
             today = dt.date.fromisoformat(args.now) if args.now else None
             return run_import(
@@ -88,10 +144,21 @@ def main(argv: list[str] | None = None) -> int:
             print(data_path)
             print(report_path)
             return 0
+        if args.command == "browser-login":
+            from huchai.browser import DEFAULT_PROFILE, login
+
+            return login(
+                port=args.port,
+                profile=args.profile or DEFAULT_PROFILE,
+                timeout=args.login_timeout,
+            )
         return _preview(args.root, args.port)
     except SourceBlocked as exc:
         print(exc, file=sys.stderr)
         return 2
+    except CdpError as exc:
+        print(f"浏览器调试接口出错：{exc}", file=sys.stderr)
+        return 1
     except (SourceError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
