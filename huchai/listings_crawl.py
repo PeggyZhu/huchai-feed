@@ -20,11 +20,12 @@ import csv
 import datetime as dt
 import io
 import json
+import math
 import os
 import re
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from html.parser import HTMLParser
@@ -64,6 +65,9 @@ MAX_PAGES = 400
 HOT_MIN = 5
 HOT_RATIO = Fraction(3, 2)
 CAPTCHA_WAITING = "CAPTCHA: waiting for human in Chrome window"
+PAGE_INTERVAL = 1.0
+DEFAULT_CHECKPOINT_DIR = (Path.home() / ".huchai" / "listings-checkpoints").expanduser()
+WINDOW_MARK = "【爬虫窗口】"
 
 _COMMUNITY = re.compile(
     r"曹杨[一二三四五六七八九]村"
@@ -78,6 +82,14 @@ _FLOOR_PAIR = re.compile(r"^\d+/(\d+)$")
 
 class PrefixError(ValueError):
     """The 3-month rows are not the 1-month rows followed by older listings."""
+
+
+class CrawlInterrupted(SourceError):
+    """Progress has been saved. Re-run the same command to resume."""
+
+
+class FetchFailed(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -922,30 +934,72 @@ def wait_until_ready(classify, policy: WaitPolicy, on_captcha, on_fail) -> None:
         policy.sleep(policy.poll)
 
 
-def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy) -> str:
+def fetch_with_retry(
+    source,
+    time_label: str,
+    page: int,
+    policy: WaitPolicy,
+    *,
+    tries: int = 3,
+    backoffs: tuple[float, ...] = (2.0, 6.0),
+    log=print,
+) -> tuple[int, str]:
+    last_retryable: Exception | None = None
+    for attempt in range(1, tries + 1):
+        try:
+            return source.fetch(time_label, page)
+        except SourceError:
+            raise
+        except (CdpError, TimeoutError, OSError) as exc:
+            last_retryable = exc
+            if attempt >= tries:
+                raise FetchFailed(exc) from exc
+            delay = backoffs[min(attempt - 1, len(backoffs) - 1)] if backoffs else 0.0
+            if delay > 0:
+                policy.sleep(delay)
+            reconn = getattr(source, "reconnect", None)
+            if callable(reconn):
+                try:
+                    reconn()
+                except Exception as reconn_exc:
+                    log(f"重连失败：{reconn_exc}")
+    if last_retryable is None:
+        raise FetchFailed(RuntimeError("未知抓取失败"))
+    raise FetchFailed(last_retryable)
+
+
+def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy, *, log=print) -> str:
     """POST one result page. On a block/verify gate, wait or stop."""
     slot: dict[str, object] = {"body": "", "kind": "verify"}
 
     def classify() -> str:
         try:
-            status, body = source.fetch(time_label, page)
-        except CdpError:
-            slot["kind"] = "captcha"
-            return "captcha"
+            status, body = fetch_with_retry(source, time_label, page, policy, log=log)
+        except FetchFailed as exc:
+            checker = getattr(source, "page_blocked", None)
+            if callable(checker):
+                try:
+                    if bool(checker()):
+                        slot["kind"] = "captcha"
+                        return "captcha"
+                except Exception:
+                    pass
+            raise CrawlInterrupted(
+                f"{time_label} 第 {page} 页连续 3 次失败：{exc}。进度已存，重跑同一条命令会接着抓。"
+            ) from exc
         slot["body"] = body
         kind = classify_response(status, body)
         slot["kind"] = kind
         return kind
 
     def on_gate() -> None:
-        if slot.get("kind") == "verify":
-            handler = getattr(source, "request_human_query", None)
-            if callable(handler):
-                handler(time_label)
-                waiter = getattr(source, "wait_human_submitted", None)
-                if callable(waiter):
-                    waiter(policy)
-                return
+        handler = getattr(source, "request_human_query", None)
+        waiter = getattr(source, "wait_human_submitted", None)
+        if callable(handler):
+            handler(time_label)
+            if callable(waiter):
+                waiter(policy)
+            return
         source.reveal(time_label, page)
 
     wait_until_ready(
@@ -960,56 +1014,207 @@ def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy) -> str:
     return body
 
 
+class Checkpoint:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        query_date: str,
+        plate: Plate,
+        time_label: str,
+        now=None,
+    ) -> None:
+        self.directory = Path(directory)
+        self.query_date = query_date
+        self.plate = plate
+        self.time_label = time_label
+        self.now = now or (lambda: dt.datetime.now(SHANGHAI))
+        self.path = self.directory / f"{query_date}-{plate.slug}-{time_label}.json"
+
+    def load(self, max_age_hours: float = 12) -> dict | None:
+        if not self.path.is_file():
+            return None
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        if raw.get("version") != 1:
+            return None
+        if raw.get("query_date") != self.query_date:
+            return None
+        if raw.get("plate_id") != self.plate.id:
+            return None
+        if raw.get("time_label") != self.time_label:
+            return None
+        saved_at = raw.get("saved_at")
+        if not isinstance(saved_at, str):
+            return None
+        try:
+            stamp = dt.datetime.fromisoformat(saved_at)
+        except ValueError:
+            return None
+        current = self.now()
+        if isinstance(current, dt.date) and not isinstance(current, dt.datetime):
+            current = dt.datetime.combine(current, dt.time.min, tzinfo=SHANGHAI)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=SHANGHAI)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=SHANGHAI)
+        if (current - stamp).total_seconds() > max_age_hours * 3600:
+            return None
+        rows_raw = raw.get("rows")
+        if not isinstance(rows_raw, list):
+            return None
+        try:
+            rows = [ListingRow(**item) for item in rows_raw if isinstance(item, dict)]
+        except Exception:
+            return None
+        total = raw.get("total")
+        next_page = raw.get("next_page")
+        complete = bool(raw.get("complete"))
+        if total is not None and not isinstance(total, int):
+            return None
+        if not isinstance(next_page, int) or next_page < 1:
+            return None
+        return {
+            "rows": rows,
+            "total": total,
+            "next_page": next_page,
+            "complete": complete,
+        }
+
+    def save(self, rows: list[ListingRow], total: int | None, next_page: int, complete: bool) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "query_date": self.query_date,
+            "plate_id": self.plate.id,
+            "time_label": self.time_label,
+            "total": total,
+            "next_page": next_page,
+            "complete": bool(complete),
+            "saved_at": self.now().astimezone(SHANGHAI).isoformat(),
+            "rows": [asdict(row) for row in rows],
+        }
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def discard(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def collect_query(
     source,
     time_label: str,
     policy: WaitPolicy,
     *,
-    page_interval: float = 0.5,
+    page_interval: float = PAGE_INTERVAL,
     log=print,
+    plate_name: str = "",
+    checkpoint: Checkpoint | None = None,
 ) -> list[ListingRow]:
     """Read every page. Stop at a short page or at the stated total."""
+    tag = f"[{plate_name}] " if plate_name else ""
+    log(f"{tag}{time_label} 开始")
+
+    start_page = 1
     rows: list[ListingRow] = []
-    previous: list[tuple] | None = None
     total: int | None = None
-    for page in range(1, MAX_PAGES + 1):
-        if page > 1 and page_interval:
-            policy.sleep(page_interval)
-        body = fetch_clear(source, time_label, page, policy)
-        batch, page_total = parse_listing_document(body)
-        if page_total is not None:
-            if total is None:
-                total = page_total
-            elif page_total != total:
-                raise SourceError(f"{time_label} 总条数从 {total} 变成 {page_total}，停止且不写文件。")
-        identities = [row.identity() for row in batch]
-        if previous is not None and identities == previous and identities:
-            raise SourceError(f"{time_label} 第 {page} 页与上一页相同，翻页没有前进。不写文件。")
-        previous = identities
-        if not batch:
-            if total not in (None, len(rows)):
-                raise SourceError(
-                    f"{time_label} 第 {page} 页是空的，但总条数是 {total}，已收集 {len(rows)}。不写文件。"
+    resumed = False
+    saved_total: int | None = None
+    if checkpoint is not None:
+        loaded = checkpoint.load()
+        if loaded:
+            loaded_rows = loaded.get("rows") or []
+            if loaded.get("complete"):
+                log(f"{tag}{time_label} 从检查点读取 {len(loaded_rows)} 行（已完整）")
+                return list(loaded_rows)
+            rows = list(loaded_rows)
+            total = loaded.get("total")
+            saved_total = total
+            start_page = int(loaded.get("next_page") or 1)
+            resumed = start_page > 1 or bool(rows)
+
+    while True:
+        previous: list[tuple] | None = None
+        restarted = False
+        first_after_resume = resumed
+        for page in range(start_page, MAX_PAGES + 1):
+            if page > start_page and page_interval:
+                policy.sleep(page_interval)
+            body = fetch_clear(source, time_label, page, policy, log=log)
+            batch, page_total = parse_listing_document(body)
+            if first_after_resume:
+                first_after_resume = False
+                if saved_total is not None and page_total is not None and page_total != saved_total:
+                    log(
+                        f"{tag}{time_label} 检查点总条数 {saved_total} 与当前 {page_total} 不一致，"
+                        "从第 1 页重抓。"
+                    )
+                    rows = []
+                    total = None
+                    saved_total = None
+                    resumed = False
+                    start_page = 1
+                    if checkpoint is not None:
+                        checkpoint.discard()
+                    restarted = True
+                    break
+            if page_total is not None:
+                if total is None:
+                    total = page_total
+                elif page_total != total:
+                    raise SourceError(f"{time_label} 总条数从 {total} 变成 {page_total}，停止且不写文件。")
+            identities = [row.identity() for row in batch]
+            if previous is not None and identities == previous and identities:
+                raise SourceError(f"{time_label} 第 {page} 页与上一页相同，翻页没有前进。不写文件。")
+            previous = identities
+            if not batch:
+                if total not in (None, len(rows)):
+                    raise SourceError(
+                        f"{time_label} 第 {page} 页是空的，但总条数是 {total}，已收集 {len(rows)}。不写文件。"
+                    )
+                if checkpoint is not None:
+                    checkpoint.save(rows, total, page, total is not None and len(rows) == total)
+                break
+            rows.extend(batch)
+            if total is not None:
+                pages_total = max(1, math.ceil(total / PAGE_SIZE))
+                log(
+                    f"{tag}{time_label} 第 {page}/{pages_total} 页 {len(batch)} 行（累计 {len(rows)}/{total}）"
                 )
-            break
-        rows.extend(batch)
-        log(f"{time_label} 第 {page} 页 {len(batch)} 行")
-        if total is not None and len(rows) > total:
-            raise SourceError(
-                f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
-            )
-        if total is not None and len(rows) == total:
-            break
-        if len(batch) < PAGE_SIZE:
-            if total is not None and len(rows) != total:
+            else:
+                log(f"{tag}{time_label} 第 {page} 页 {len(batch)} 行（累计 {len(rows)}）")
+            if checkpoint is not None:
+                checkpoint.save(rows, total, page + 1, False)
+            if total is not None and len(rows) > total:
                 raise SourceError(
-                    f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。"
+                    f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
                 )
-            break
-    else:
-        raise SourceError(f"{time_label} 翻过 {MAX_PAGES} 页仍未收齐，不写文件。")
+            if total is not None and len(rows) == total:
+                break
+            if len(batch) < PAGE_SIZE:
+                if total is not None and len(rows) != total:
+                    raise SourceError(
+                        f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。"
+                    )
+                break
+        else:
+            raise SourceError(f"{time_label} 翻过 {MAX_PAGES} 页仍未收齐，不写文件。")
+        if restarted:
+            continue
+        break
     if total is not None and len(rows) != total:
         raise SourceError(f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。")
+    if checkpoint is not None:
+        checkpoint.save(rows, total, (math.ceil(len(rows) / PAGE_SIZE) + 1) if rows else 1, True)
+    log(f"{tag}{time_label} 共 {len(rows)} 条")
     return rows
 
 
@@ -1083,64 +1288,54 @@ def _prepare_query_expression(district: str, region: str, time_value: str) -> st
     payload = json.dumps({"district": district, "region": region, "time": time_value}, ensure_ascii=False)
     return f"""(async () => {{
   const cfg = {payload};
-  const district = document.querySelector("#district") || document.querySelector("select[name='district']");
-  if (district) {{
-    district.value = cfg.district;
-    district.dispatchEvent(new Event("change", {{bubbles: true}}));
-  }}
-  const regionWrap = document.querySelector("#region");
-  if (regionWrap) {{
-    try {{
-      const response = await fetch("https://www.fangdi.com.cn/oldhouse/getRegion.action", {{
-        method: "POST",
-        credentials: "include",
-        headers: {{
-          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
-        }},
-        body: new URLSearchParams({{dic: cfg.district}}).toString()
-      }});
-      const data = await response.json();
-      const list = Array.isArray(data && data.regionList) ? data.regionList : [];
-      const select = document.createElement("select");
-      select.name = "region";
-      const empty = document.createElement("option");
-      empty.value = "";
-      empty.textContent = "全部";
-      select.appendChild(empty);
-      for (const item of list) {{
-        const op = document.createElement("option");
-        op.value = item && item.id ? String(item.id) : "";
-        op.textContent = item && item.region ? String(item.region) : "";
-        select.appendChild(op);
+  function pick(selectEl, value) {{
+    if (!selectEl || value == null) return false;
+    const target = String(value);
+    selectEl.value = target;
+    let clicked = false;
+    const wrap = selectEl.nextElementSibling;
+    if (wrap) {{
+      const dd = wrap.querySelector(`dd[lay-value="${{CSS.escape(target)}}"]`);
+      if (dd) {{
+        dd.click();
+        clicked = true;
       }}
-      regionWrap.innerHTML = "";
-      regionWrap.appendChild(select);
-      if (cfg.region) {{
-        select.value = cfg.region;
-      }}
-      select.dispatchEvent(new Event("change", {{bubbles: true}}));
-    }} catch (_err) {{
     }}
+    if (!clicked) {{
+      selectEl.dispatchEvent(new Event("change", {{bubbles: true}}));
+    }}
+    return String(selectEl.value || "") === target;
   }}
+
+  const districtSel = document.querySelector("#district") || document.querySelector("select[name='district']");
+  const districtOk = pick(districtSel, cfg.district);
+
+  let regionSel = null;
+  for (let i = 0; i < 40; i += 1) {{
+    regionSel = document.querySelector("#region select[name='region']") || document.querySelector("#region select");
+    if (regionSel && regionSel.options && regionSel.options.length > 1) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }}
+  let regionOk = false;
+  if (!cfg.region) {{
+    regionOk = true;
+  }} else {{
+    regionOk = pick(regionSel, cfg.region);
+  }}
+
   const timeSel = document.querySelector("select[name='time']");
-  if (timeSel) {{
-    timeSel.value = cfg.time;
-    timeSel.dispatchEvent(new Event("change", {{bubbles: true}}));
-  }}
-  try {{
-    if (window.layui && typeof window.layui.form === "function") {{
-      const f = window.layui.form();
-      if (f && typeof f.render === "function") {{
-        f.render("select");
-      }}
-    }}
-  }} catch (_err) {{
-  }}
+  const timeOk = pick(timeSel, cfg.time);
+
   const input = document.querySelector("input[name='check_input']");
   if (input && input.scrollIntoView) {{
     input.scrollIntoView({{behavior: "instant", block: "center"}});
   }}
-  return true;
+
+  return JSON.stringify({{
+    district: districtOk && districtSel && String(districtSel.value || "") === String(cfg.district),
+    region: regionOk && (!cfg.region || (regionSel && String(regionSel.value || "") === String(cfg.region))),
+    time: timeOk && timeSel && String(timeSel.value || "") === String(cfg.time)
+  }});
 }})()"""
 
 
@@ -1164,6 +1359,8 @@ class ChromeListingSource:
         self.plate: Plate = _CA0
         self.wait_policy = WaitPolicy()
         self.human_queries = 0
+        self._navigated = False
+        self._navigated_for_gate = False
 
     def set_plate(self, plate: Plate) -> None:
         self.plate = plate
@@ -1177,10 +1374,12 @@ class ChromeListingSource:
                 )
             self.process = launch(self.port, self.profile, url=ENTRY_URL, headless=False)
         self.connection = CdpConnection(
-            page_websocket(self.port, new_tab_url=ENTRY_URL),
+            page_websocket(self.port, new_tab_url=ENTRY_URL, prefer_host="fangdi.com.cn"),
             timeout=60,
         )
+        self._ensure_entry_once()
         self._wait_entry(policy)
+        self._mark_window()
         self.shape = self._read_form()
 
     def _evaluate(self, expression: str, *, await_promise: bool = True) -> object:
@@ -1197,6 +1396,33 @@ class ChromeListingSource:
             return "", ""
         payload = json.loads(raw)
         return str(payload.get("url") or ""), str(payload.get("html") or "")
+
+    def _is_old_house_url(self, url: str) -> bool:
+        return "www.fangdi.com.cn/old_house/" in (url or "")
+
+    def _is_entry_url(self, url: str) -> bool:
+        return "/old_house/old_house.html" in (url or "")
+
+    def _ensure_entry_once(self) -> None:
+        if self.connection is None:
+            return
+        url, _html = self._document()
+        if self._is_old_house_url(url):
+            return
+        if self._navigated:
+            return
+        self.connection.call("Page.navigate", {"url": ENTRY_URL})
+        self._navigated = True
+
+    def _mark_window(self) -> None:
+        try:
+            self._evaluate(
+                "document.title = document.title && document.title.startsWith('【爬虫窗口】') "
+                "? document.title : '【爬虫窗口】' + (document.title || '')",
+                await_promise=False,
+            )
+        except CdpError:
+            pass
 
     def _classify_entry(self) -> str:
         url, html = self._document()
@@ -1242,14 +1468,21 @@ class ChromeListingSource:
         self.human_queries += 1
         if self.connection is None:
             return
-        try:
-            self.connection.call("Page.navigate", {"url": ENTRY_URL})
-        except CdpError:
-            pass
-        for _ in range(40):
+        self._mark_window()
+        url, _html = self._document()
+        if not self._is_entry_url(url) and not self._navigated_for_gate:
+            try:
+                self.connection.call("Page.navigate", {"url": ENTRY_URL})
+                self._navigated_for_gate = True
+            except CdpError:
+                pass
+        for _ in range(60):
             try:
                 ready = self._evaluate(
-                    "document.readyState === 'complete' && !!document.querySelector('#district')"
+                    "(() => { const s = document.querySelector('#district') || "
+                    "document.querySelector(\"select[name='district']\"); "
+                    "return !!(s && s.options && s.options.length > 1); })()",
+                    await_promise=False,
                 )
                 if bool(ready):
                     break
@@ -1262,34 +1495,55 @@ class ChromeListingSource:
             self.shape.time_value(time_label),
         )
         try:
-            self._evaluate(expr, await_promise=True)
-        except CdpError:
+            raw = self._evaluate(expr, await_promise=True)
+            info = {"district": False, "region": False, "time": False}
+            if isinstance(raw, str):
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    info.update({k: bool(parsed.get(k)) for k in ("district", "region", "time")})
+            print(
+                f"预填：区域={'✓' if info['district'] else '✗'} 板块={'✓' if info['region'] else '✗'} "
+                f"时间={'✓' if info['time'] else '✗'}",
+                flush=True,
+            )
+        except (CdpError, json.JSONDecodeError):
             pass
         print("请在 Chrome 里输入验证码并点「查询」，结果出来后这里自动继续翻页。", flush=True)
 
     def wait_human_submitted(self, policy: WaitPolicy) -> None:
         def classify() -> str:
+            try:
+                self._mark_window()
+            except Exception:
+                pass
             url, html = self._document()
             if "/old_house/old_house_list.html" in url and has_listing_table_header(html):
                 return "ready"
             return "captcha"
 
-        wait_until_ready(
-            classify,
-            replace(policy, settle=0, settle_polls=0),
-            on_captcha=lambda: None,
-            on_fail=self.screenshot,
-        )
+        try:
+            wait_until_ready(
+                classify,
+                replace(policy, settle=0, settle_polls=0),
+                on_captcha=lambda: None,
+                on_fail=self.screenshot,
+            )
+        finally:
+            self._navigated_for_gate = False
 
     def reveal(self, time_label: str, page: int) -> None:
         """Show the search entry page in the visible tab. Once per wait."""
         if self.connection is None:
             return
-        url = ENTRY_URL
+        url, _html = self._document()
+        if self._is_old_house_url(url) or self._navigated_for_gate:
+            return
+        target = ENTRY_URL
         try:
-            self.connection.call("Page.navigate", {"url": url})
+            self.connection.call("Page.navigate", {"url": target})
+            self._navigated_for_gate = True
         except CdpError as exc:
-            print(f"无法自动打开查询页，请在 Chrome 里打开：{url}（{exc}）", flush=True)
+            print(f"无法自动打开查询页，请在 Chrome 里打开：{target}（{exc}）", flush=True)
 
     def screenshot(self) -> str:
         directory = self.profile.parent / "captcha"
@@ -1308,6 +1562,25 @@ class ChromeListingSource:
             return str(path)
         except (CdpError, KeyError, ValueError, OSError) as exc:
             return f"{path}（截图失败：{exc}）"
+
+    def reconnect(self) -> None:
+        old, self.connection = self.connection, None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self.connection = CdpConnection(
+            page_websocket(self.port, prefer_host="fangdi.com.cn", new_tab_url=ENTRY_URL),
+            timeout=60,
+        )
+
+    def page_blocked(self) -> bool:
+        try:
+            url, html = self._document()
+            return classify_document(url, html) == "captcha"
+        except Exception:
+            return False
 
     def close(self) -> None:
         connection, self.connection = self.connection, None
@@ -1379,25 +1652,60 @@ def crawl_plates(
     policy: WaitPolicy,
     query_date: str,
     dry_run: bool = False,
+    checkpoint_dir: Path | None = None,
+    no_resume: bool = False,
+    page_interval: float = PAGE_INTERVAL,
     log=print,
 ) -> tuple[int, bool]:
     """Crawl and write plate documents with an already started source."""
     failed = False
     wrote_caoyang = False
+    checkpoints: dict[tuple[str, str], Checkpoint] = {}
+    if checkpoint_dir is not None:
+        Path(checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
-    if plates and hasattr(source, "request_human_query"):
-        source.set_plate(plates[0])
-        source.request_human_query("1个月")
-        waiter = getattr(source, "wait_human_submitted", None)
-        if callable(waiter):
-            waiter(policy)
+    if len(plates) > 1:
+        log(f"计划：{len(plates)} 个板块 × (1个月, 3个月)；全部板块逐个按 region=板块id 查询（不是一次全区查询）")
+    elif plates and plates[0].id == "":
+        log("全区查询（region 为空），本地按小区分组")
 
-    for index, plate in enumerate(plates):
+    # No eager human gate: the first request tells us whether the session is
+    # still verified (a resumed run may need no code at all). A 400/verify answer
+    # opens the human gate inside fetch_clear.
+
+    for index, plate in enumerate(plates, start=1):
+        log(f"== 板块 {index}/{len(plates)} {plate.name}（region={plate.id or '空'}）==")
+        cp_1m = None
+        cp_3m = None
+        if checkpoint_dir is not None:
+            cp_1m = Checkpoint(Path(checkpoint_dir), query_date=query_date, plate=plate, time_label="1个月")
+            cp_3m = Checkpoint(Path(checkpoint_dir), query_date=query_date, plate=plate, time_label="3个月")
+            checkpoints[(plate.slug, "1个月")] = cp_1m
+            checkpoints[(plate.slug, "3个月")] = cp_3m
+            if no_resume:
+                cp_1m.discard()
+                cp_3m.discard()
         try:
             source.set_plate(plate)
-            one_month = collect_query(source, "1个月", policy, log=log)
+            one_month = collect_query(
+                source,
+                "1个月",
+                policy,
+                page_interval=page_interval,
+                log=log,
+                plate_name=plate.name,
+                checkpoint=cp_1m,
+            )
             policy.sleep(2.0)
-            three_month = collect_query(source, "3个月", policy, log=log)
+            three_month = collect_query(
+                source,
+                "3个月",
+                policy,
+                page_interval=page_interval,
+                log=log,
+                plate_name=plate.name,
+                checkpoint=cp_3m,
+            )
             document = build_signal(
                 one_month,
                 three_month,
@@ -1408,12 +1716,21 @@ def crawl_plates(
             wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
             if wrote and plate.slug == "caoyang":
                 wrote_caoyang = True
+            if wrote and not dry_run:
+                if cp_1m is not None:
+                    cp_1m.discard()
+                if cp_3m is not None:
+                    cp_3m.discard()
+        except CrawlInterrupted:
+            if checkpoint_dir is not None:
+                log(f"进度检查点目录：{Path(checkpoint_dir)}")
+            raise
         except SourceBlocked:
             raise
         except (PrefixError, ValueError, SourceError) as exc:
             failed = True
             log(f"{plate.name}: {exc}")
-        if index + 1 < len(plates):
+        if index < len(plates):
             policy.sleep(2.0)
 
     if dry_run:
@@ -1439,6 +1756,9 @@ def run_listings(
     policy: WaitPolicy | None = None,
     plates: str = REGION_CAOYANG_PLATE,
     source_factory=None,
+    checkpoint_dir: Path | None = DEFAULT_CHECKPOINT_DIR,
+    no_resume: bool = False,
+    page_interval: float = PAGE_INTERVAL,
     log=print,
 ) -> int:
     root = Path(root).resolve()
@@ -1495,6 +1815,7 @@ def run_listings(
     wrote_caoyang = False
     try:
         source.start(chosen)
+        real_checkpoint_dir = DEFAULT_CHECKPOINT_DIR if checkpoint_dir is None else Path(checkpoint_dir).expanduser()
         code, wrote_caoyang = crawl_plates(
             root,
             source,
@@ -1502,6 +1823,9 @@ def run_listings(
             policy=chosen,
             query_date=query_date,
             dry_run=dry_run,
+            checkpoint_dir=real_checkpoint_dir,
+            no_resume=no_resume,
+            page_interval=page_interval,
             log=log,
         )
     except SourceBlocked:

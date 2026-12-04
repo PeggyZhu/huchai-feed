@@ -20,6 +20,10 @@ class CdpError(RuntimeError):
     pass
 
 
+class CdpTimeout(CdpError):
+    pass
+
+
 class _Reader:
     """Buffered reader that never reads past what the caller asked for."""
 
@@ -149,18 +153,31 @@ class CdpConnection:
     def __init__(self, ws_url: str, *, timeout: float = 30) -> None:
         self.ws = WebSocket(ws_url, timeout=timeout)
         self.next_id = 0
+        self.broken = False
 
     def call(self, method: str, params: dict | None = None) -> dict:
         self.next_id += 1
         message_id = self.next_id
-        self.ws.send(json.dumps({"id": message_id, "method": method, "params": params or {}}))
-        while True:
-            message = json.loads(self.ws.recv())
-            if message.get("id") != message_id:
-                continue
-            if "error" in message:
-                raise CdpError(f"{method} 失败：{message['error']}")
-            return message.get("result") or {}
+        try:
+            self.ws.send(json.dumps({"id": message_id, "method": method, "params": params or {}}))
+            while True:
+                message = json.loads(self.ws.recv())
+                if message.get("id") != message_id:
+                    continue
+                if "error" in message:
+                    raise CdpError(f"{method} 失败：{message['error']}")
+                return message.get("result") or {}
+        except (socket.timeout, TimeoutError) as exc:
+            self.broken = True
+            raise CdpTimeout(f"{method} 超时") from exc
+        except CdpError as exc:
+            text = str(exc)
+            if "socket closed" in text.lower() or "连接被对端关闭" in text:
+                self.broken = True
+            raise
+        except OSError:
+            self.broken = True
+            raise
 
     def evaluate(self, expression: str, *, await_promise: bool = True) -> object:
         result = self.call(
@@ -194,13 +211,34 @@ def http_json(port: int, path: str, *, method: str = "GET", timeout: float = 5) 
     return json.loads(stripped)
 
 
-def page_websocket(port: int, *, new_tab_url: str | None = None) -> str:
+def page_target(targets: object, *, prefer_host: str | None = None) -> dict | None:
+    if not isinstance(targets, list):
+        return None
+    pages = [
+        item
+        for item in targets
+        if isinstance(item, dict) and item.get("type") == "page" and item.get("webSocketDebuggerUrl")
+    ]
+    if not pages:
+        return None
+    if prefer_host:
+        for item in pages:
+            url = str(item.get("url") or "")
+            if prefer_host in url:
+                return item
+    for item in pages:
+        url = str(item.get("url") or "")
+        if url == "about:blank" or url.startswith("chrome://newtab"):
+            return item
+    return pages[0]
+
+
+def page_websocket(port: int, *, new_tab_url: str | None = None, prefer_host: str | None = None) -> str:
     """Return the debugger URL for a page target, opening a tab if needed."""
     targets = http_json(port, "/json/list")
-    if isinstance(targets, list):
-        for target in targets:
-            if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
-                return target["webSocketDebuggerUrl"]
+    target = page_target(targets, prefer_host=prefer_host)
+    if target is not None:
+        return target["webSocketDebuggerUrl"]
     if new_tab_url is None:
         raise CdpError("浏览器里没有可用的标签页")
     # Newer Chrome only accepts PUT on /json/new.
