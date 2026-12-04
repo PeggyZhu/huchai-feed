@@ -345,6 +345,29 @@
       document.getElementById("listings").append(card);
     }
 
+    function renderOtherPlates(plates) {
+      if (!plates || !plates.length) return;
+      plates.forEach((plate) => {
+        const card = el("article", "listing-card");
+        card.append(el("h2", null, "挂牌增速 · " + plate.板块 + "（候选，待人工确认）"));
+        const board = plate.板块层 || {};
+        card.append(el(
+          "p",
+          "listing-note",
+          "截至 " + plate.查询日 + " 的挂牌存量。板块层：" + board.近1个月 + " 对 " + board.前2个月
+            + "（未去重），去重后 " + board.去重近1个月 + " 对 " + board.去重前2个月
+            + "（倍数 " + board.去重倍数 + "×）。未归入小区：近 1 个月 " + plate.未归入.近1个月
+            + "、前 2 个月 " + plate.未归入.前2个月 + "。这些候选没有进入已核小区信号。"
+        ));
+        if (plate.候选 && plate.候选.length) {
+          card.append(listingTable(plate.候选));
+        } else {
+          card.append(el("p", "listing-note", "没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。"));
+        }
+        document.getElementById("listings").append(card);
+      });
+    }
+
     function renderListingInline(row) {
       const signal = row.挂牌信号;
       if (!signal) return null;
@@ -455,6 +478,7 @@
       (data.结论 || []).forEach((text) => conclusion.append(el("p", null, text)));
 
       renderListings(data.挂牌信号);
+      renderOtherPlates(data.挂牌信号 && data.挂牌信号.其他板块);
 
       const rules = document.getElementById("rules");
       const box = el("details", "panel");

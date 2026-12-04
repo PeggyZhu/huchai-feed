@@ -11,6 +11,7 @@ from data/listings/*.json, either entered by hand or written by
 from __future__ import annotations
 
 import json
+import re
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -112,6 +113,64 @@ def load_listings(root: Path) -> dict:
     }
 
 
+_PLATE_FILE = re.compile(r"^(?P<slug>[a-z]+)-(?P<date>\d{4}-\d{2}-\d{2})\.json$")
+
+
+def _count(value: object, label: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{label} 必须是非负整数")
+    return value
+
+
+def load_other_plates(root: Path) -> list[dict]:
+    """Newest data/listings/<slug>-<date>.json for every plate except 曹杨.
+
+    曹杨 keeps its approved 小区 signal. Other plates have no approved list yet,
+    so only their 候选 (hot 小区 waiting for a person) are carried, grouped by plate.
+    """
+    directory = root.resolve() / LISTINGS_DIR
+    if not directory.is_dir():
+        return []
+    newest: dict[str, tuple[str, Path]] = {}
+    for path in directory.iterdir():
+        match = _PLATE_FILE.match(path.name)
+        if not match or match["slug"] == "caoyang" or not path.is_file():
+            continue
+        slug, date = match["slug"], match["date"]
+        if slug not in newest or date > newest[slug][0]:
+            newest[slug] = (date, path)
+    plates = []
+    for slug in sorted(newest):
+        date, path = newest[slug]
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        board = doc.get("板块层") or {}
+        label = f"{slug} 板块层"
+        counts = {key: _count(board.get(key), f"{label}的{key}") for key in ("近1个月", "前2个月", "去重近1个月", "去重前2个月")}
+        counts["未去重倍数"] = ratio_text(counts["近1个月"], counts["前2个月"]) if counts["前2个月"] else None
+        counts["去重倍数"] = ratio_text(counts["去重近1个月"], counts["去重前2个月"]) if counts["去重前2个月"] else None
+        candidates = []
+        for raw in doc.get("候选") or []:
+            row = _row(raw, len(candidates))
+            candidates.append({**row, "状态": raw.get("状态") or "待人工确认"})
+        unassigned = doc.get("未归入") or {}
+        plates.append(
+            {
+                "slug": slug,
+                "板块": doc.get("板块") or slug,
+                "查询日": doc.get("查询日") or date,
+                "来源": doc.get("来源") or "",
+                "板块层": counts,
+                "候选": candidates,
+                "未归入": {
+                    "近1个月": unassigned.get("近1个月"),
+                    "前2个月": unassigned.get("前2个月"),
+                },
+                "限制": list(doc.get("限制") or []),
+            }
+        )
+    return plates
+
+
 def build_listings_document(root: Path) -> dict:
     listings = load_listings(root)
     board = dict(listings["板块层"])
@@ -134,6 +193,7 @@ def build_listings_document(root: Path) -> dict:
         "限制": listings["限制"],
         "板块层": board,
         "小区": listings["小区"],
+        **({"其他板块": other} if (other := load_other_plates(root)) else {}),
     }
 
 
@@ -201,6 +261,21 @@ def listing_report(document: dict) -> str:
             f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['月均前2个月']} | "
             f"{row['倍数']}× | {row['未去重近1个月']} / {row['未去重前2个月']} |"
         )
+    for plate in listings.get("其他板块") or []:
+        board = plate["板块层"]
+        lines.extend(["", f"## {plate['板块']}（查询日 {plate['查询日']}，候选待人工确认）", ""])
+        lines.append(
+            f"板块层：近 1 个月 {board['近1个月']} 条、前 2 个月 {board['前2个月']} 条；"
+            f"去重后 {board['去重近1个月']} 对 {board['去重前2个月']}，倍数 {board['去重倍数']}×。"
+            f"未归入小区：近 1 个月 {plate['未归入']['近1个月']}、前 2 个月 {plate['未归入']['前2个月']}。"
+        )
+        if plate["候选"]:
+            lines.extend(["", "| 候选小区 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- |"])
+            for row in plate["候选"]:
+                lines.append(f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |")
+        else:
+            lines.append("")
+            lines.append("没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。")
     if listings.get("限制"):
         lines.extend(["", "## 限制", ""])
         for text in listings["限制"]:
