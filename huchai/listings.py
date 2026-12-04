@@ -3,9 +3,9 @@
 This is a second, separate evidence type from the 成交 counts in
 `huchai.volume`. The numbers here are listings still on the site on the query
 day — not sales, not prices — so they live in their own block instead of being
-pushed into a 成交 field. Nothing here reads or writes fangdi.json, and it does
-not scrape fangdi.com.cn: the counts were read by hand and recorded in
-data/listings/*.json.
+pushed into a 成交 field. Nothing here reads or writes fangdi.json. Counts come
+from data/listings/*.json, either entered by hand or written by
+`huchai listings --browser`. Only the approved 小区 in that file are published.
 """
 
 from __future__ import annotations
