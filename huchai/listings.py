@@ -1,0 +1,210 @@
+"""挂牌增速 signal: still-listed counts per 小区, from 网上房地产 挂牌.
+
+This is a second, separate evidence type from the 成交 counts in
+`huchai.volume`. The numbers here are listings still on the site on the query
+day — not sales, not prices — so they live in their own block instead of being
+pushed into a 成交 field. Nothing here reads or writes fangdi.json, and it does
+not scrape fangdi.com.cn: the counts were read by hand and recorded in
+data/listings/*.json.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
+from pathlib import Path
+
+LISTINGS_DIR = Path("data") / "listings"
+
+CALIBER = "挂牌存量"
+
+LISTING_SOURCE = "上海市网上房地产 二手房 挂牌，普陀区 曹杨板块，按挂牌时间筛选。"
+
+LISTING_DISCLAIMER = (
+    "挂牌信号数是查询日仍挂在网上的房源，不是成交，也不是价格。"
+    "已经卖掉或撤牌的广告看不到，所以前几个月偏低，增速会被放大。"
+)
+
+LISTING_RULES = (
+    "1 个月结果 174 行，3 个月结果 395 行。两张表的前 174 行完全一致，顺序也相同，说明网站按挂牌时间从新到旧排列；第 175–395 行就是前两个月仍挂着的房源。",
+    "同一套房可能被几家中介分别挂牌。去重键是小区分组 + 面积 + 总楼层 + 房型 + 朝向，只按这个键合并，不按小区名硬猜。",
+    "倍数 = 近 1 个月套数 ÷（前 2 个月套数 ÷ 2）。用精确分数比较，不先四舍五入。",
+    "只写已经核过的三个小区。没有批准的小区不进信号，哪怕算出来倍数更高。",
+    "挂牌存量不等于成交。网上房地产没有分小区成交，这里不补任何成交数字，也不改档位。",
+)
+
+
+def ratio_of(last: int, previous: int) -> Fraction:
+    """Exact 近1个月 ÷ 月均前2个月. Caller must check previous > 0."""
+    if previous <= 0:
+        raise ValueError("前 2 个月为 0，不做除法")
+    return Fraction(2 * last, previous)
+
+
+def ratio_text(last: int, previous: int) -> str:
+    """Two decimals for reading only; comparisons use the fraction."""
+    value = ratio_of(last, previous)
+    dec = Decimal(value.numerator) / Decimal(value.denominator)
+    return str(dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _row(raw: dict, index: int) -> dict:
+    name = raw.get("小区")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"listings 第 {index} 行缺少小区")
+    counts = {}
+    for key in ("近1个月", "前2个月", "未去重近1个月", "未去重前2个月"):
+        value = raw.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{name} 的 {key} 必须是非负整数")
+        counts[key] = value
+    if counts["前2个月"] == 0:
+        raise ValueError(f"{name} 的前 2 个月为 0，倍数无法计算，不写信号")
+    computed = ratio_text(counts["近1个月"], counts["前2个月"])
+    published = raw.get("倍数")
+    if published is not None and published != computed:
+        raise ValueError(f"{name} 的倍数 {published} 与套数算出的 {computed} 不一致")
+    monthly = counts["前2个月"] / 2
+    return {
+        "小区": name.strip(),
+        "近1个月": counts["近1个月"],
+        "前2个月": counts["前2个月"],
+        "月均前2个月": int(monthly) if float(monthly).is_integer() else monthly,
+        "未去重近1个月": counts["未去重近1个月"],
+        "未去重前2个月": counts["未去重前2个月"],
+        "倍数": computed,
+        "说明": raw.get("说明") or "",
+    }
+
+
+def load_listings(root: Path) -> dict:
+    """Read the recorded 挂牌 files and use the newest query day."""
+    directory = root.resolve() / LISTINGS_DIR
+    if not directory.is_dir():
+        raise ValueError(f"缺少 {LISTINGS_DIR.as_posix()}/")
+    files = sorted(path for path in directory.glob("*.json") if path.is_file())
+    if not files:
+        raise ValueError(f"{LISTINGS_DIR.as_posix()}/ 里没有挂牌文件")
+    documents = [json.loads(path.read_text(encoding="utf-8")) for path in files]
+    documents.sort(key=lambda item: item["查询日"])
+    latest = documents[-1]
+    rows = [_row(raw, index) for index, raw in enumerate(latest.get("小区") or [])]
+    if not rows:
+        raise ValueError("挂牌文件里没有小区")
+    names = [row["小区"] for row in rows]
+    if len(set(names)) != len(names):
+        raise ValueError("挂牌文件里有重复的小区")
+    board = latest.get("板块层") or {}
+    for key in ("近1个月", "前2个月", "去重近1个月", "去重前2个月"):
+        if not isinstance(board.get(key), int) or isinstance(board.get(key), bool):
+            raise ValueError(f"板块层的 {key} 必须是整数")
+    return {
+        "查询日": latest["查询日"],
+        "板块": latest.get("板块") or "",
+        "来源": latest.get("来源") or "",
+        "来源URL": latest.get("来源URL") or "",
+        "口径": CALIBER,
+        "方法": list(latest.get("方法") or []),
+        "限制": list(latest.get("限制") or []),
+        "板块层": board,
+        "小区": rows,
+    }
+
+
+def build_listings_document(root: Path) -> dict:
+    listings = load_listings(root)
+    board = dict(listings["板块层"])
+    board["未去重倍数"] = ratio_text(board["近1个月"], board["前2个月"])
+    board["去重倍数"] = ratio_text(board["去重近1个月"], board["去重前2个月"])
+    return {
+        "查询日": listings["查询日"],
+        "标题": "挂牌增速",
+        "口径": CALIBER,
+        "板块": listings["板块"],
+        "来源": listings["来源"],
+        "来源URL": listings["来源URL"],
+        "说明": (
+            "这里数的是查询日仍挂在网上的挂牌，用近 1 个月对比前 2 个月的月均。"
+            "它和按成交套数算的量价分是两种证据：挂牌不写进成交字段，也不改档位。"
+        ),
+        "免责声明": LISTING_DISCLAIMER,
+        "规则": list(LISTING_RULES),
+        "方法": listings["方法"],
+        "限制": listings["限制"],
+        "板块层": board,
+        "小区": listings["小区"],
+    }
+
+
+def _slim(row: dict) -> dict:
+    return {
+        "近1个月": row["近1个月"],
+        "前2个月": row["前2个月"],
+        "月均前2个月": row["月均前2个月"],
+        "倍数": row["倍数"],
+        "未去重近1个月": row["未去重近1个月"],
+        "未去重前2个月": row["未去重前2个月"],
+        "查询日": None,
+        "说明": row["说明"],
+    }
+
+
+def attach_listings(document: dict, listings: dict) -> dict:
+    """Add the 挂牌 block without inventing a 成交 figure.
+
+    The 挂牌 evidence gets its own section on the page. Communities that are
+    already on the page also get an inline block on their existing card, so
+    a card whose 成交 状态 is 「未采集」 can still show 挂牌 evidence. Nothing
+    here creates a 成交 row, promotes a new 小区 into the candidate list, or
+    changes a 档位.
+    """
+    document["挂牌信号"] = listings
+    by_name = {row["小区"]: row for row in document.get("小区") or []}
+    for row in listings["小区"]:
+        card = by_name.get(row["小区"])
+        if card is None:
+            continue
+        block = _slim(row)
+        block["查询日"] = listings["查询日"]
+        block["来源"] = listings["来源"]
+        block["来源URL"] = listings["来源URL"]
+        block["口径"] = listings["口径"]
+        block["限制"] = list(listings["限制"])
+        card["挂牌信号"] = block
+    return document
+
+
+def listing_report(document: dict) -> str:
+    """Markdown for samples/m2/listing_backtest.md."""
+    listings = document.get("挂牌信号") or {}
+    lines = ["# 挂牌增速", ""]
+    lines.append(
+        f"查询日 {listings.get('查询日')}。来源：{listings.get('来源')}。"
+        "这是挂牌存量，不是成交，也不改档位。数字来自 data/listings/，不抓源站。"
+    )
+    board = listings.get("板块层") or {}
+    if board:
+        lines.extend(
+            [
+                "",
+                f"{listings.get('板块')}板块层：近 1 个月 {board['近1个月']} 条、前 2 个月 {board['前2个月']} 条，"
+                f"倍数 {board['未去重倍数']}×；去重后 {board['去重近1个月']} 对 {board['去重前2个月']}，"
+                f"倍数 {board['去重倍数']}×。",
+            ]
+        )
+    lines.extend(["", "## 三个小区", ""])
+    lines.append("| 小区 | 近1个月（去重） | 前2个月（去重） | 前2个月月均 | 倍数 | 未去重 近1月 / 前2月 |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    for row in listings.get("小区") or []:
+        lines.append(
+            f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['月均前2个月']} | "
+            f"{row['倍数']}× | {row['未去重近1个月']} / {row['未去重前2个月']} |"
+        )
+    if listings.get("限制"):
+        lines.extend(["", "## 限制", ""])
+        for text in listings["限制"]:
+            lines.append(f"- {text}")
+    if listings.get("来源URL"):
+        lines.extend(["", f"来源页：{listings['来源URL']}", ""])
+    return "\n".join(lines)
