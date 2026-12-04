@@ -86,6 +86,12 @@ class Scripted:
     def reveal(self, time_label, page):
         self.reveals.append((time_label, page))
 
+    def reconnect(self):
+        return None
+
+    def page_blocked(self):
+        return False
+
     def screenshot(self):
         self.shots += 1
         return "/tmp/huchai-captcha-test.png"
