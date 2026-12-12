@@ -1,0 +1,197 @@
+{
+  "updated": "2026-12-12",
+  "asOf": "2026-12-11",
+  "source": "网上房地产（fangdi.com.cn 二手房昨日网签，含商业、车位）",
+  "mtd": {
+    "deals": 8626,
+    "yoy": null,
+    "through": "2026-12-11",
+    "partial": true,
+    "note": "截至 2026-12-11 的连续日合计，含商业、车位。"
+  },
+  "monthly": [
+    {
+      "key": "2026-09",
+      "deals": 23581,
+      "sourced": true,
+      "yoy": 15.7,
+      "note": "含商业全月，澎湃等引网上房地产，同比+15.7%。"
+    },
+    {
+      "key": "2026-10",
+      "deals": 24653,
+      "sourced": true,
+      "yoy": 33,
+      "note": "含商业全月。澎湃/观点/金融界等引网上房地产 24653套，同比约+33%（部分源32.9%）。完整月，已去掉 partial。"
+    },
+    {
+      "key": "2026-11",
+      "deals": 26499,
+      "sourced": true,
+      "yoy": 15.5,
+      "note": "含商业全月。澎湃/上海证券报2026-12-02引网上房地产 26499套，环比+7.49%，同比+15.5%。完整月，已去掉 partial。"
+    },
+    {
+      "key": "2026-12",
+      "deals": 8626,
+      "sourced": true,
+      "note": "截至 2026-12-11 的连续日合计，含商业、车位，未到月底。",
+      "partial": true
+    }
+  ],
+  "daily": [
+    {
+      "key": "2026-10-11",
+      "deals": 1615,
+      "sourced": true,
+      "note": "周日，含商业，下半年单日新高"
+    },
+    {
+      "key": "2026-10-17",
+      "deals": 1631,
+      "sourced": true,
+      "note": "含商业，10月单日峰值，年内第四次破1600"
+    },
+    {
+      "key": "2026-10-31",
+      "deals": 1505,
+      "sourced": true,
+      "note": "含商业，月末翘尾"
+    },
+    {
+      "key": "2026-11-01",
+      "deals": 1071,
+      "sourced": true,
+      "note": "含商业，跨月周末，媒体引网上房地产"
+    },
+    {
+      "key": "2026-11-07",
+      "deals": 1347,
+      "sourced": true,
+      "note": "含商业，11月以来单日新高，媒体引网上房地产"
+    },
+    {
+      "key": "2026-11-13",
+      "deals": 697,
+      "sourced": true,
+      "note": "含商业，房地产每日资讯引网上房地产"
+    },
+    {
+      "key": "2026-11-15",
+      "deals": 1146,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 88126.08
+    },
+    {
+      "key": "2026-11-22",
+      "deals": 1056,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 83637.5
+    },
+    {
+      "key": "2026-11-26",
+      "deals": 778,
+      "sourced": true,
+      "origin": "manual",
+      "note": "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。",
+      "area": 60366.43
+    },
+    {
+      "key": "2026-11-28",
+      "deals": 1338,
+      "sourced": true,
+      "note": "含商业，11月第三次突破1300套（新浪等引）。"
+    },
+    {
+      "key": "2026-12-01",
+      "deals": 737,
+      "sourced": true,
+      "note": "含商业。房探科技/观点网引网上房地产。"
+    },
+    {
+      "key": "2026-12-02",
+      "deals": 709,
+      "sourced": true,
+      "note": "含商业。房探科技/观点网引网上房地产。"
+    },
+    {
+      "key": "2026-12-03",
+      "deals": 667,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 54560.82,
+      "amountYuan": 1820811213.43
+    },
+    {
+      "key": "2026-12-04",
+      "deals": 647,
+      "sourced": true,
+      "note": "含商业。观点网引网上房地产。"
+    },
+    {
+      "key": "2026-12-05",
+      "deals": 1299,
+      "sourced": true,
+      "note": "含商业，周末冲高。房探科技引网上房地产，前5日累计4059套中推算。"
+    },
+    {
+      "key": "2026-12-06",
+      "deals": 1136,
+      "sourced": true,
+      "note": "含商业。观点网2026-12-07引网上房地产，截至12-06 MTD 5195套。"
+    },
+    {
+      "key": "2026-12-07",
+      "deals": 683,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 59812.97,
+      "amountYuan": 1853006284.28
+    },
+    {
+      "key": "2026-12-08",
+      "deals": 671,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 55843.53,
+      "amountYuan": 1937279344.13
+    },
+    {
+      "key": "2026-12-09",
+      "deals": 676,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 58067.47,
+      "amountYuan": 1929113954.81
+    },
+    {
+      "key": "2026-12-10",
+      "deals": 678,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 55224.32,
+      "amountYuan": 1732351876.43
+    },
+    {
+      "key": "2026-12-11",
+      "deals": 723,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 60242.97,
+      "amountYuan": 1943400937.37
+    }
+  ],
+  "writer": "huchai-feed",
+  "ingest": "crawl",
+  "endpoint": "https://www.fangdi.com.cn/oldhouse/getSHYesterdaySell.action"
+}
