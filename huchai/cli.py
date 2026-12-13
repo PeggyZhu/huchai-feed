@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         "--captcha",
         choices=("wait", "exit"),
         default="wait",
-        help="遇到验证码：wait 等人工（默认），exit 立刻停并留下截图",
+        help="会话过期先自动重开查询页（最多 3 次）；仍被拒或页面要人机验证时：wait 等人工（默认），exit 停并留下截图",
     )
     listings.add_argument(
         "--captcha-timeout",

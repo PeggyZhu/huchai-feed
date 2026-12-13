@@ -66,6 +66,13 @@ HOT_MIN = 5
 HOT_RATIO = Fraction(3, 2)
 CAPTCHA_WAITING = "CAPTCHA: waiting for human in Chrome window"
 PAGE_INTERVAL = 1.0
+# A 400 with a blank body (or a 412 / $_ts page) from selectOldHouse means the
+# 瑞数 cookie went stale, not that the server wants the image code. Reopening the
+# entry page lets the site's own script renew it. Seconds to wait after each reopen.
+REFRESH_BACKOFFS = (2.0, 10.0, 30.0)
+REFRESH_TIMEOUT = 60.0
+REFRESH_SETTLE = 2.0
+REFRESH_CHALLENGE_GRACE = 15.0
 DEFAULT_CHECKPOINT_DIR = (Path.home() / ".huchai" / "listings-checkpoints").expanduser()
 WINDOW_MARK = "【爬虫窗口】"
 
@@ -1046,9 +1053,23 @@ def fetch_with_retry(
     raise FetchFailed(last_retryable)
 
 
-def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy, *, log=print) -> str:
-    """POST one result page. On a block/verify gate, wait or stop."""
-    slot: dict[str, object] = {"body": "", "kind": "verify"}
+def fetch_clear(
+    source,
+    time_label: str,
+    page: int,
+    policy: WaitPolicy,
+    *,
+    log=print,
+    refreshes: tuple[float, ...] = REFRESH_BACKOFFS,
+) -> str:
+    """POST one result page.
+
+    A rejected request first reopens the entry page (``source.refresh_session``)
+    and retries, so a stale 瑞数 cookie needs no person. Only when the reopened
+    page itself shows a challenge, or every reopen still gets rejected, does it
+    fall back to the person in the Chrome window (or stop under ``--captcha exit``).
+    """
+    slot: dict[str, object] = {"body": "", "kind": "verify", "status": None}
 
     def classify() -> str:
         try:
@@ -1059,6 +1080,7 @@ def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy, *, log=p
                 try:
                     if bool(checker()):
                         slot["kind"] = "captcha"
+                        slot["status"] = None
                         return "captcha"
                 except Exception:
                     pass
@@ -1066,9 +1088,30 @@ def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy, *, log=p
                 f"{time_label} 第 {page} 页连续 3 次失败：{exc}。进度已存，重跑同一条命令会接着抓。"
             ) from exc
         slot["body"] = body
+        slot["status"] = status
         kind = classify_response(status, body)
         slot["kind"] = kind
         return kind
+
+    if classify() == "ready":
+        return str(slot["body"])
+
+    refresher = getattr(source, "refresh_session", None)
+    if callable(refresher) and refreshes:
+        for attempt, delay in enumerate(refreshes, start=1):
+            status = slot["status"]
+            shown = f"HTTP {status}" if status is not None else "页面无响应"
+            log(
+                f"{time_label} 第 {page} 页被拒（{shown}），会话可能过期。"
+                f"自动重新打开查询页后重试（{attempt}/{len(refreshes)}），不需要验证码。"
+            )
+            if not refresher(policy):
+                log("重新打开的查询页本身要求人机验证，交给人工。")
+                break
+            if delay:
+                policy.sleep(delay)
+            if classify() == "ready":
+                return str(slot["body"])
 
     def on_gate() -> None:
         handler = getattr(source, "request_human_query", None)
@@ -1080,8 +1123,15 @@ def fetch_clear(source, time_label: str, page: int, policy: WaitPolicy, *, log=p
             return
         source.reveal(time_label, page)
 
+    pending = [str(slot["kind"])]
+
+    def classify_after_known() -> str:
+        if pending:
+            return pending.pop()
+        return classify()
+
     wait_until_ready(
-        classify,
+        classify_after_known,
         replace(policy, settle=0, settle_polls=0),
         on_captcha=on_gate,
         on_fail=source.screenshot,
@@ -1437,6 +1487,7 @@ class ChromeListingSource:
         self.plate: Plate = _CA0
         self.wait_policy = WaitPolicy()
         self.human_queries = 0
+        self.auto_refreshes = 0
         self._navigated = False
         self._navigated_for_gate = False
 
@@ -1541,6 +1592,48 @@ class ChromeListingSource:
         if not isinstance(status, int):
             raise SourceError("挂牌请求没有 HTTP 状态")
         return status, payload.get("body") or ""
+
+    def refresh_session(self, policy: WaitPolicy | None = None) -> bool:
+        """Reopen the entry page and let the site's own script renew its cookies.
+
+        True once the search form is back. False when the reopened page is a
+        challenge only a person can clear, or it never loads. Never touches the
+        image code.
+        """
+        if self.connection is None:
+            return False
+        chosen = policy or self.wait_policy
+        self.auto_refreshes += 1
+        try:
+            self.connection.call("Page.navigate", {"url": ENTRY_URL})
+        except CdpError:
+            try:
+                self.reconnect()
+                self.connection.call("Page.navigate", {"url": ENTRY_URL})
+            except Exception:
+                return False
+        self._navigated = True
+        self._navigated_for_gate = False
+        started = chosen.clock()
+        challenged_at = None
+        while chosen.clock() - started < REFRESH_TIMEOUT:
+            chosen.sleep(1.0)
+            kind = self._classify_entry()
+            if kind == "ready":
+                # Give the page's own request hook a moment to install.
+                chosen.sleep(REFRESH_SETTLE)
+                self._mark_window()
+                return True
+            if kind == "captcha":
+                # The $_ts interstitial clears itself in a real browser; only a
+                # challenge that stays is one for a person.
+                if challenged_at is None:
+                    challenged_at = chosen.clock()
+                elif chosen.clock() - challenged_at >= REFRESH_CHALLENGE_GRACE:
+                    return False
+            else:
+                challenged_at = None
+        return False
 
     def request_human_query(self, time_label: str) -> None:
         self.human_queries += 1
@@ -1851,6 +1944,8 @@ def crawl_plates(
 
     if dry_run:
         log("dry-run: no files written")
+    if hasattr(source, "auto_refreshes"):
+        log(f"本次自动重开查询页 {int(getattr(source, 'auto_refreshes') or 0)} 次（不需要验证码）")
     if hasattr(source, "human_queries"):
         log(f"本次人工验证码 {int(getattr(source, 'human_queries') or 0)} 次")
     return (1 if failed else 0), wrote_caoyang

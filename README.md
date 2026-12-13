@@ -35,10 +35,14 @@ python3 -m huchai crawl --browser --dry-run      # 只看数字，不写文件
 ```bash
 python3 -m huchai listings --browser --dry-run          # 只打印，不写文件
 python3 -m huchai listings --browser                    # 写入 data/listings/caoyang-查询日.json，并重新生成小区页
-python3 -m huchai listings --browser --captcha exit     # 一遇到验证码就停，不等待
+python3 -m huchai listings --browser --captcha exit     # 自动恢复不了就停，不等人
 ```
 
-默认 `--captcha wait`：页面若是验证码、人机验证、412 或拦截页，先在终端打出一行
+**正常情况下不用输验证码。** 查询表单上的图形码只在网页里点「查询」时校验，结果接口本身不要它。程序直接在页面里请求结果接口，所以平时一个码都不用输。
+
+长时间翻页时，偶尔会有一页返回 `HTTP 400`（空白内容）或 `412`。这是网站的瑞数 cookie 过期了，不是要验证码。程序会自动重新打开一次查询页，让网站自己的脚本续上 cookie，再重试这一页。每次重开之后分别等 2、10、30 秒，最多试 3 次。终端会打印「会话可能过期。自动重新打开查询页后重试（1/3），不需要验证码」。跑完会打印「本次自动重开查询页 N 次」和「本次人工验证码 N 次」，后者正常应为 0。
+
+只有两种情况要你动手：重新打开的页面本身停在人机验证上，或者重开 3 次仍被拒。这时（默认 `--captcha wait`）先在终端打出一行
 
 ```text
 CAPTCHA: waiting for human in Chrome window
