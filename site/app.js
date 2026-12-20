@@ -265,7 +265,27 @@ function showError(error) {
   host.append(el("p", "banner-note", "快照没有载入：" + error.message + "。请从站点根目录打开这个页面，而不是直接双击文件。"));
 }
 
+async function renderAlertBanner() {
+  const host = document.getElementById("alert-banner");
+  if (!host) return;
+  try {
+    const tiers = await loadJson("tiers/data.json");
+    const summary = (tiers.挂牌预警 || {}).摘要;
+    if (!summary) return;
+    const link = el("a", null, "本期挂牌预警 " + summary.总数 + " 条（强 " + summary.强 + " 条）");
+    link.href = "tiers/#alerts";
+    host.replaceChildren(link);
+    host.append(document.createTextNode(
+      "，待核验 " + summary.待核验 + " 条" + (summary.最新查询日 ? "，挂牌查询日 " + summary.最新查询日 : "") + "。挂牌异动不是成交，也不改档位。"
+    ));
+    host.hidden = false;
+  } catch (error) {
+    host.hidden = true;
+  }
+}
+
 async function main() {
+  renderAlertBanner();
   try {
     const [snapshot, signals, index] = await Promise.all([
       loadJson("fangdi.json"),

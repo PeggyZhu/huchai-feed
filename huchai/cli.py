@@ -124,6 +124,12 @@ def main(argv: list[str] | None = None) -> int:
     listings.add_argument("--page-interval", type=float, default=1.0, help="翻页间隔秒数，默认 1.0")
     listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
     listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
+    listings.add_argument(
+        "--rows-dir",
+        type=Path,
+        default=None,
+        help="逐套存档目录（只存本机，不能在仓库里）。--browser 默认 ~/.huchai/listings-rows；回放只在给出时存档",
+    )
 
     browser = sub.add_parser(
         "browser-login",
@@ -202,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint_dir=args.checkpoint_dir,
                 no_resume=args.no_resume,
                 page_interval=args.page_interval,
+                rows_dir=args.rows_dir,
             )
         if args.command == "browser-login":
             from huchai.browser import DEFAULT_PROFILE, login

@@ -14,6 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from huchai.listings import attach_listings, build_listings_document, listing_report
+from huchai.listings_alerts import build_alert_document
 from huchai.notices.score import EXCLUDED_KINDS, INSIDE
 
 
@@ -646,7 +647,9 @@ def build_document(root: Path) -> dict:
         "小区": communities,
         "已排除": excluded,
     }
-    return attach_listings(document, build_listings_document(root))
+    document = attach_listings(document, build_listings_document(root))
+    document["挂牌预警"] = build_alert_document(root)
+    return document
 
 
 def dump_text(document: dict) -> str:
