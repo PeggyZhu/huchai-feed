@@ -84,6 +84,9 @@ MAX_RELAUNCHES = 2
 # Longest time from the first 1-month page to the last 3-month page that still
 # counts as one sitting. A normal plate takes well under an hour.
 MAX_WINDOW_SPAN = dt.timedelta(hours=3)
+# Largest change of the stated total within one window, relative to the first
+# total seen, that paging tolerates (inclusive). Beyond it the window stops.
+TOTAL_DRIFT_PERCENT = 5
 DEFAULT_CHECKPOINT_DIR = (Path.home() / ".huchai" / "listings-checkpoints").expanduser()
 WINDOW_MARK = "【爬虫窗口】"
 
@@ -1302,16 +1305,28 @@ class Checkpoint:
             return None
         if not isinstance(next_page, int) or next_page < 1:
             return None
+        initial_total = raw.get("initial_total", total)
+        if initial_total is not None and not isinstance(initial_total, int):
+            return None
         self.saved_at = stamp
         self.started_at = _parse_stamp(raw.get("started_at"))
         return {
             "rows": rows,
             "total": total,
+            "initial_total": initial_total,
             "next_page": next_page,
             "complete": complete,
         }
 
-    def save(self, rows: list[ListingRow], total: int | None, next_page: int, complete: bool) -> None:
+    def save(
+        self,
+        rows: list[ListingRow],
+        total: int | None,
+        next_page: int,
+        complete: bool,
+        *,
+        initial_total: int | None = None,
+    ) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
         now = self._current().astimezone(SHANGHAI)
         if self.started_at is None:
@@ -1322,6 +1337,7 @@ class Checkpoint:
             "plate_id": self.plate.id,
             "time_label": self.time_label,
             "total": total,
+            "initial_total": initial_total if initial_total is not None else total,
             "next_page": next_page,
             "complete": bool(complete),
             "started_at": self.started_at.astimezone(SHANGHAI).isoformat(),
@@ -1408,7 +1424,10 @@ def collect_query(
 
     start_page = 1
     rows: list[ListingRow] = []
+    # ``total`` is the latest stated count and decides the last page;
+    # ``initial_total`` is the first one seen in this window and bounds the drift.
     total: int | None = None
+    initial_total: int | None = None
     resumed = False
     saved_total: int | None = None
     if checkpoint is not None:
@@ -1420,6 +1439,7 @@ def collect_query(
                 return list(loaded_rows)
             rows = list(loaded_rows)
             total = loaded.get("total")
+            initial_total = loaded.get("initial_total", total)
             saved_total = total
             start_page = int(loaded.get("next_page") or 1)
             resumed = start_page > 1 or bool(rows)
@@ -1448,6 +1468,7 @@ def collect_query(
                     )
                     rows = []
                     total = None
+                    initial_total = None
                     saved_total = None
                     resumed = False
                     start_page = 1
@@ -1459,8 +1480,22 @@ def collect_query(
             if page_total is not None:
                 if total is None:
                     total = page_total
+                    if initial_total is None:
+                        initial_total = page_total
                 elif page_total != total:
-                    raise SourceError(f"{time_label} 总条数从 {total} 变成 {page_total}，停止且不写文件。")
+                    base = initial_total if initial_total is not None else total
+                    shown = _drift_text(base, page_total)
+                    if not total_drift_ok(base, page_total):
+                        raise SourceError(
+                            f"{time_label} 第 {page} 页总条数从 {base} 变成 {page_total}（{shown}，超过 "
+                            f"{TOTAL_DRIFT_PERCENT}%），停止且不写文件。"
+                        )
+                    log(
+                        f"{tag}{time_label} 第 {page} 页总条数从 {total} 变成 {page_total}"
+                        f"（相对本窗口最初的 {base} 条{shown}，不超过 {TOTAL_DRIFT_PERCENT}%），"
+                        "继续翻页，按最新总数判断末页。"
+                    )
+                    total = page_total
             identities = [row.identity() for row in batch]
             if previous is not None and identities == previous and identities:
                 if _repeat_means_last_page(
@@ -1471,12 +1506,14 @@ def collect_query(
                 raise SourceError(f"{time_label} 第 {page} 页与上一页相同，翻页没有前进。不写文件。")
             previous = identities
             if not batch:
-                if total not in (None, len(rows)):
+                if not _count_ok(len(rows), total, initial_total):
                     raise SourceError(
                         f"{time_label} 第 {page} 页是空的，但总条数是 {total}，已收集 {len(rows)}。不写文件。"
                     )
                 if checkpoint is not None:
-                    checkpoint.save(rows, total, page, total is not None and len(rows) == total)
+                    checkpoint.save(
+                        rows, total, page, total is not None, initial_total=initial_total,
+                    )
                 break
             rows.extend(batch)
             if total is not None:
@@ -1487,15 +1524,15 @@ def collect_query(
             else:
                 log(f"{tag}{time_label} 第 {page} 页 {len(batch)} 行（累计 {len(rows)}）")
             if checkpoint is not None:
-                checkpoint.save(rows, total, page + 1, False)
-            if total is not None and len(rows) > total:
-                raise SourceError(
-                    f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
-                )
-            if total is not None and len(rows) == total:
+                checkpoint.save(rows, total, page + 1, False, initial_total=initial_total)
+            if total is not None and len(rows) >= total:
+                if not _count_ok(len(rows), total, initial_total):
+                    raise SourceError(
+                        f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
+                    )
                 break
             if len(batch) < PAGE_SIZE:
-                if total is not None and len(rows) != total:
+                if not _count_ok(len(rows), total, initial_total):
                     raise SourceError(
                         f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。"
                     )
@@ -1505,12 +1542,53 @@ def collect_query(
         if restarted:
             continue
         break
-    if total is not None and len(rows) != total:
+    if not _count_ok(len(rows), total, initial_total):
         raise SourceError(f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。")
+    if total is not None and initial_total is not None and initial_total != total:
+        log(
+            f"{tag}{time_label} 抓取中总条数变过（{initial_total} → {total}），实际收集 {len(rows)} 条，"
+            f"相对最初的 {initial_total} 条{_drift_text(initial_total, len(rows))}，不超过 {TOTAL_DRIFT_PERCENT}%。"
+        )
     if checkpoint is not None:
-        checkpoint.save(rows, total, (math.ceil(len(rows) / PAGE_SIZE) + 1) if rows else 1, True)
+        checkpoint.save(
+            rows, total, (math.ceil(len(rows) / PAGE_SIZE) + 1) if rows else 1, True,
+            initial_total=initial_total,
+        )
     log(f"{tag}{time_label} 共 {len(rows)} 条")
     return rows
+
+
+def total_drift_ok(initial: int, current: int) -> bool:
+    """True when ``current`` is within TOTAL_DRIFT_PERCENT of ``initial``, edge inclusive.
+
+    Exact integer arithmetic, so 200 → 210 (exactly 5%) passes and 200 → 211 does not.
+    A window that started at 0 tolerates no change.
+    """
+    if current == initial:
+        return True
+    if initial <= 0:
+        return False
+    return abs(current - initial) * 100 <= initial * TOTAL_DRIFT_PERCENT
+
+
+def _count_ok(count: int, total: int | None, initial_total: int | None) -> bool:
+    """Collected rows agree with the stated total.
+
+    Exact while the total never changed. After it drifted, rows added or withdrawn
+    while paging shift what each page shows, so the count has to be within the same
+    tolerance of the window's first total instead.
+    """
+    if total is None or count == total:
+        return True
+    if initial_total is None or initial_total == total:
+        return False
+    return total_drift_ok(initial_total, count)
+
+
+def _drift_text(initial: int, current: int) -> str:
+    if initial <= 0:
+        return f"变化 {current - initial:+d} 条"
+    return f"变化 {current - initial:+d} 条，{(current - initial) * 100 / initial:+.2f}%"
 
 
 _DOC_JS = """(() => {

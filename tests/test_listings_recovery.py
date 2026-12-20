@@ -40,6 +40,7 @@ from huchai.listings_crawl import (
     fetch_with_retry,
     parse_listing_document,
     timestamped,
+    total_drift_ok,
 )
 
 PLATE = Plate("614bbaf257063723", "曹杨板块", "caoyang")
@@ -211,6 +212,128 @@ class LastPageTests(unittest.TestCase):
             self.assertTrue(cp.load()["complete"])
         self.assertEqual(len(rows), 400)
         self.assertEqual([page for _label, page in source.calls], [41, 42])
+
+
+def drift_pages(counts_and_totals) -> dict:
+    """{page: body} from [(row_count, stated_total), ...] starting at page 1."""
+    return {
+        page: page_body(page, total=total, count=count)
+        for page, (count, total) in enumerate(counts_and_totals, start=1)
+    }
+
+
+class TotalDriftTests(unittest.TestCase):
+    def test_tolerance_is_five_percent_inclusive(self):
+        cases = [
+            (200, 210, True),
+            (200, 190, True),
+            (200, 211, False),
+            (200, 189, False),
+            (20, 21, True),
+            (19, 20, False),
+            (0, 0, True),
+            (0, 1, False),
+        ]
+        for initial, current, expected in cases:
+            with self.subTest(initial=initial, current=current):
+                self.assertIs(total_drift_ok(initial, current), expected)
+
+    def test_small_growth_continues_and_ends_on_the_latest_total(self):
+        # 100 listed at page 1; 4 new ones appear from page 3 on (4%).
+        pages = drift_pages([(10, 100), (10, 100)] + [(10, 104)] * 8 + [(4, 104)])
+        source = PagedSource(pages)
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            cp = Checkpoint(Path(tmp), query_date="2026-12-13", plate=PLATE, time_label="3个月")
+            rows = collect_query(source, "3个月", policy(), log=lines.append, plate_name="曹杨板块", checkpoint=cp)
+            saved = json.loads(cp.path.read_text(encoding="utf-8"))
+        self.assertEqual(len(rows), 104)
+        self.assertEqual([page for _label, page in source.calls], list(range(1, 12)))
+        self.assertTrue(
+            any("第 3 页总条数从 100 变成 104" in line and "+4.00%" in line and "继续翻页" in line for line in lines),
+            lines,
+        )
+        self.assertTrue(any("第 11/11 页 4 行（累计 104/104）" in line for line in lines), lines)
+        self.assertTrue(any("抓取中总条数变过（100 → 104）" in line for line in lines), lines)
+        self.assertEqual((saved["complete"], saved["total"], saved["initial_total"]), (True, 104, 100))
+
+    def test_exactly_five_percent_still_continues(self):
+        pages = drift_pages([(10, 200)] + [(10, 210)] * 20)
+        rows = collect_query(PagedSource(pages), "1个月", policy(), log=lambda _m: None)
+        self.assertEqual(len(rows), 210)
+
+    def test_shrink_with_a_skipped_row_ends_within_tolerance(self):
+        # Two listings withdrawn after page 2: the stated total drops to 98 and one
+        # row slides past the pager, so 97 rows are read. 3% off the first total.
+        pages = drift_pages([(10, 100), (10, 100)] + [(10, 98)] * 7 + [(7, 98)])
+        lines: list[str] = []
+        rows = collect_query(PagedSource(pages), "1个月", policy(), log=lines.append)
+        self.assertEqual(len(rows), 97)
+        self.assertTrue(any("实际收集 97 条" in line and "-3.00%" in line for line in lines), lines)
+
+    def test_more_than_five_percent_stops_the_window_and_keeps_progress(self):
+        pages = drift_pages([(10, 200), (10, 200), (10, 211)])
+        source = PagedSource(pages)
+        with tempfile.TemporaryDirectory() as tmp:
+            cp = Checkpoint(Path(tmp), query_date="2026-12-13", plate=PLATE, time_label="3个月")
+            with self.assertRaises(SourceError) as caught:
+                collect_query(source, "3个月", policy(), log=lambda _m: None, checkpoint=cp)
+            state = cp.load()
+        message = str(caught.exception)
+        self.assertIn("第 3 页总条数从 200 变成 211", message)
+        self.assertIn("+5.50%", message)
+        self.assertIn("超过 5%", message)
+        self.assertIn("不写文件", message)
+        self.assertEqual([page for _label, page in source.calls], [1, 2, 3])
+        self.assertEqual((state["next_page"], len(state["rows"]), state["complete"]), (3, 20, False))
+
+    def test_drift_is_measured_from_the_first_total_not_the_last(self):
+        # 100 → 104 is fine, 104 → 106 is under 2% on its own but 6% from 100.
+        pages = drift_pages([(10, 100), (10, 104), (10, 106)])
+        with self.assertRaises(SourceError) as caught:
+            collect_query(PagedSource(pages), "1个月", policy(), log=lambda _m: None)
+        self.assertIn("总条数从 100 变成 106", str(caught.exception))
+
+    def test_row_count_too_far_from_the_first_total_still_fails(self):
+        # Total 100 → 96 is tolerated, but only 94 rows arrive: 6% short of 100.
+        pages = drift_pages([(10, 100)] + [(10, 96)] * 8 + [(4, 96)])
+        with self.assertRaises(SourceError) as caught:
+            collect_query(PagedSource(pages), "1个月", policy(), log=lambda _m: None)
+        self.assertIn("实际收集 94 条", str(caught.exception))
+
+    def test_resume_keeps_the_first_total_as_the_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cp = Checkpoint(Path(tmp), query_date="2026-12-13", plate=PLATE, time_label="3个月")
+            saved = [ListingRow(*row) for page in (1, 2) for row in page_rows(page)]
+            cp.save(saved, total=104, next_page=3, complete=False, initial_total=100)
+            pages = {3: page_body(3, total=104), 4: page_body(4, total=106)}
+            with self.assertRaises(SourceError) as caught:
+                collect_query(PagedSource(pages), "3个月", policy(), log=lambda _m: None, checkpoint=cp)
+        self.assertIn("总条数从 100 变成 106", str(caught.exception))
+
+    def test_large_drift_fails_only_that_plate(self):
+        plates = [PLATE, Plate("0abba635c472ca8c", "长风板块", "changfeng")]
+
+        class PerPlate(PagedSource):
+            def fetch(self, label, page):
+                self.calls.append((self.plate.slug, label, page))
+                if self.plate.slug == "caoyang":
+                    return 200, drift_pages([(10, 200), (10, 230)])[page]
+                rows = [("长风新村1号", "一室", "南", "6", "41")]
+                if label == "3个月":
+                    rows.append(("长风新村2号", "一室", "南", "6", "42"))
+                return 200, json.dumps({"htmlView": site_html(rows, total=len(rows))}, ensure_ascii=False)
+
+        source = PerPlate({})
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _ = crawl_plates(
+                Path(tmp), source, plates, policy=policy(), query_date="2026-12-13",
+                dry_run=True, log=lines.append,
+            )
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.startswith("曹杨板块:") and "超过 5%" in line for line in lines), lines)
+        self.assertIn(("changfeng", "3个月", 1), source.calls)
 
 
 class FlakyBrowserSource(PagedSource):
