@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import struct
+import time
 import urllib.request
 from urllib.parse import urlparse
 
@@ -152,15 +153,26 @@ class CdpConnection:
 
     def __init__(self, ws_url: str, *, timeout: float = 30) -> None:
         self.ws = WebSocket(ws_url, timeout=timeout)
+        self.timeout = timeout
         self.next_id = 0
         self.broken = False
 
     def call(self, method: str, params: dict | None = None) -> dict:
+        """Send one command and wait for its reply, at most ``timeout`` seconds in total.
+
+        The socket timeout alone restarts on every frame, so a tab that keeps sending
+        events could otherwise hold a call open forever.
+        """
         self.next_id += 1
         message_id = self.next_id
+        deadline = time.monotonic() + self.timeout
         try:
             self.ws.send(json.dumps({"id": message_id, "method": method, "params": params or {}}))
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout()
+                self.ws.sock.settimeout(remaining)
                 message = json.loads(self.ws.recv())
                 if message.get("id") != message_id:
                     continue
@@ -169,7 +181,7 @@ class CdpConnection:
                 return message.get("result") or {}
         except (socket.timeout, TimeoutError) as exc:
             self.broken = True
-            raise CdpTimeout(f"{method} 超时") from exc
+            raise CdpTimeout(f"{method} 超过 {self.timeout:g} 秒没有返回（CDP 调用超时）") from exc
         except CdpError as exc:
             text = str(exc)
             if "socket closed" in text.lower() or "连接被对端关闭" in text:

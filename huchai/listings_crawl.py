@@ -24,6 +24,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -40,7 +41,7 @@ from huchai.browser import (
     looks_blocked,
     refuse_in_ci,
 )
-from huchai.cdp import CdpConnection, CdpError, page_websocket
+from huchai.cdp import CdpConnection, CdpError, CdpTimeout, page_websocket
 from huchai.errors import SourceBlocked, SourceError
 from huchai.listings import ratio_of, ratio_text
 
@@ -73,6 +74,19 @@ REFRESH_BACKOFFS = (2.0, 10.0, 30.0)
 REFRESH_TIMEOUT = 60.0
 REFRESH_SETTLE = 2.0
 REFRESH_CHALLENGE_GRACE = 15.0
+# The in-page fetch aborts itself before the CDP socket (CDP_TIMEOUT) gives up,
+# so a slow server and a dead DevTools connection leave different messages.
+FETCH_TIMEOUT = 45.0
+CDP_TIMEOUT = 60.0
+HEARTBEAT = 30.0
+# Restarts of a Chrome that exited mid-run, per run. Then the run stops.
+MAX_RELAUNCHES = 2
+# Longest time from the first 1-month page to the last 3-month page that still
+# counts as one sitting. A normal plate takes well under an hour.
+MAX_WINDOW_SPAN = dt.timedelta(hours=3)
+# Largest change of the stated total within one window, relative to the first
+# total seen, that paging tolerates (inclusive). Beyond it the window stops.
+TOTAL_DRIFT_PERCENT = 5
 DEFAULT_CHECKPOINT_DIR = (Path.home() / ".huchai" / "listings-checkpoints").expanduser()
 WINDOW_MARK = "【爬虫窗口】"
 
@@ -111,7 +125,8 @@ NAMED_ESTATES = (
 _NAMED_ESTATE = re.compile("(?:^|-)(" + "|".join(re.escape(name) for name in NAMED_ESTATES) + ")")
 _ROAD_LANE = re.compile(r"((?:(?![路街弄号巷道])[\u4e00-\u9fff0-9]){1,12}?(?:路|街|大道|公路))(\d+(?:-\d+)?)弄")
 _ROAD_NO = re.compile(r"((?:(?![路街弄号巷道])[\u4e00-\u9fff0-9]){1,12}?(?:路|街|大道|公路))(\d+(?:-\d+)?)号")
-_TOTAL = re.compile(r"共\s*(\d+)\s*条")
+# The list page writes the count as 显示记录共<i>200</i>条.
+_TOTAL = re.compile(r"共\s*(?:<[^<>]*>\s*)*(\d+)\s*(?:<[^<>]*>\s*)*条")
 _FLOOR_ONLY = re.compile(r"^(?:共)?(\d+)层?$")
 _FLOOR_OF = re.compile(r"共(\d+)层")
 _FLOOR_PAIR = re.compile(r"^\d+/(\d+)$")
@@ -123,6 +138,18 @@ class PrefixError(ValueError):
 
 class CrawlInterrupted(SourceError):
     """Progress has been saved. Re-run the same command to resume."""
+
+
+class BrowserLost(CrawlInterrupted):
+    """The browser is gone and could not be reconnected or restarted. Stops the whole run."""
+
+
+class PageFetchTimeout(TimeoutError):
+    """The in-page fetch of selectOldHouse was aborted by its own time limit."""
+
+
+class WindowsOutOfSync(ValueError):
+    """The 1-month and 3-month windows were read too far apart to compare."""
 
 
 class FetchFailed(Exception):
@@ -1028,15 +1055,27 @@ def fetch_with_retry(
     tries: int = 3,
     backoffs: tuple[float, ...] = (2.0, 6.0),
     log=print,
+    heartbeat: float = HEARTBEAT,
 ) -> tuple[int, str]:
+    """Fetch one page, retrying transport failures after a reconnect.
+
+    A reconnect that fails (the browser is gone and cannot be restarted) stops the
+    whole run with ``BrowserLost`` instead of failing each remaining plate in turn.
+    """
     last_retryable: Exception | None = None
     for attempt in range(1, tries + 1):
         try:
-            return source.fetch(time_label, page)
+            return _with_heartbeat(
+                lambda: source.fetch(time_label, page),
+                heartbeat,
+                f"仍在等待 {time_label} 第 {page} 页",
+                log,
+            )
         except SourceError:
             raise
         except (CdpError, TimeoutError, OSError) as exc:
             last_retryable = exc
+            log(f"{time_label} 第 {page} 页第 {attempt}/{tries} 次请求失败（{describe_failure(source, exc)}）：{exc}")
             if attempt >= tries:
                 raise FetchFailed(exc) from exc
             delay = backoffs[min(attempt - 1, len(backoffs) - 1)] if backoffs else 0.0
@@ -1046,11 +1085,59 @@ def fetch_with_retry(
             if callable(reconn):
                 try:
                     reconn()
+                except (CrawlInterrupted, SourceBlocked):
+                    raise
                 except Exception as reconn_exc:
                     log(f"重连失败：{reconn_exc}")
+                    raise BrowserLost(
+                        f"{time_label} 第 {page} 页：浏览器连接断了，重连失败（{reconn_exc}）。"
+                        "进度已存，整个运行停止，不再逐个跑后面的板块。检查浏览器后重跑同一条命令会接着抓。"
+                    ) from reconn_exc
     if last_retryable is None:
         raise FetchFailed(RuntimeError("未知抓取失败"))
     raise FetchFailed(last_retryable)
+
+
+def describe_failure(source, exc: BaseException) -> str:
+    """Name the kind of failure, so a stall in the log says what it was."""
+    if isinstance(exc, PageFetchTimeout):
+        return "页面内请求超时"
+    alive = getattr(source, "browser_alive", None)
+    if callable(alive):
+        try:
+            if not alive():
+                return "浏览器进程已退出"
+        except Exception:
+            pass
+    if isinstance(exc, CdpTimeout):
+        return "CDP 调用超时"
+    if isinstance(exc, CdpError):
+        return "CDP 连接出错"
+    if isinstance(exc, TimeoutError):
+        return "超时"
+    if isinstance(exc, ConnectionError):
+        return "连接被拒或被重置"
+    return "网络或系统错误"
+
+
+def _with_heartbeat(call, interval: float, message: str, log):
+    """Run ``call``; while it blocks, log ``message`` every ``interval`` seconds."""
+    if not interval or interval <= 0:
+        return call()
+    done = threading.Event()
+    started = time.monotonic()
+
+    def beat() -> None:
+        while not done.wait(interval):
+            log(f"{message}，已等 {int(time.monotonic() - started)} 秒")
+
+    thread = threading.Thread(target=beat, name="huchai-heartbeat", daemon=True)
+    thread.start()
+    try:
+        return call()
+    finally:
+        done.set()
+        thread.join(timeout=1)
 
 
 def fetch_clear(
@@ -1158,13 +1245,31 @@ class Checkpoint:
         self.time_label = time_label
         self.now = now or (lambda: dt.datetime.now(SHANGHAI))
         self.path = self.directory / f"{query_date}-{plate.slug}-{time_label}.json"
+        # When this window's first page was requested, and when it was last saved.
+        self.started_at: dt.datetime | None = None
+        self.saved_at: dt.datetime | None = None
+        # Why the last load() ignored an existing file, for the log.
+        self.skipped: str | None = None
+
+    def _current(self) -> dt.datetime:
+        current = self.now()
+        if isinstance(current, dt.date) and not isinstance(current, dt.datetime):
+            current = dt.datetime.combine(current, dt.time.min, tzinfo=SHANGHAI)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=SHANGHAI)
+        return current
+
+    def begin(self) -> None:
+        self.started_at = self._current()
 
     def load(self, max_age_hours: float = 12) -> dict | None:
+        self.skipped = None
         if not self.path.is_file():
             return None
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:
+            self.skipped = f"检查点 {self.path} 读不出来，忽略，从第 1 页重抓。"
             return None
         if not isinstance(raw, dict):
             return None
@@ -1176,21 +1281,15 @@ class Checkpoint:
             return None
         if raw.get("time_label") != self.time_label:
             return None
-        saved_at = raw.get("saved_at")
-        if not isinstance(saved_at, str):
+        stamp = _parse_stamp(raw.get("saved_at"))
+        if stamp is None:
             return None
-        try:
-            stamp = dt.datetime.fromisoformat(saved_at)
-        except ValueError:
-            return None
-        current = self.now()
-        if isinstance(current, dt.date) and not isinstance(current, dt.datetime):
-            current = dt.datetime.combine(current, dt.time.min, tzinfo=SHANGHAI)
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=SHANGHAI)
-        if current.tzinfo is None:
-            current = current.replace(tzinfo=SHANGHAI)
+        current = self._current()
         if (current - stamp).total_seconds() > max_age_hours * 3600:
+            self.skipped = (
+                f"检查点 {self.path.name} 保存于 {stamp.isoformat(timespec='seconds')}，"
+                f"超过 {max_age_hours:g} 小时，已过期，忽略，从第 1 页重抓。"
+            )
             return None
         rows_raw = raw.get("rows")
         if not isinstance(rows_raw, list):
@@ -1206,35 +1305,107 @@ class Checkpoint:
             return None
         if not isinstance(next_page, int) or next_page < 1:
             return None
+        initial_total = raw.get("initial_total", total)
+        if initial_total is not None and not isinstance(initial_total, int):
+            return None
+        self.saved_at = stamp
+        self.started_at = _parse_stamp(raw.get("started_at"))
         return {
             "rows": rows,
             "total": total,
+            "initial_total": initial_total,
             "next_page": next_page,
             "complete": complete,
         }
 
-    def save(self, rows: list[ListingRow], total: int | None, next_page: int, complete: bool) -> None:
+    def save(
+        self,
+        rows: list[ListingRow],
+        total: int | None,
+        next_page: int,
+        complete: bool,
+        *,
+        initial_total: int | None = None,
+    ) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
+        now = self._current().astimezone(SHANGHAI)
+        if self.started_at is None:
+            self.started_at = now
         payload = {
             "version": 1,
             "query_date": self.query_date,
             "plate_id": self.plate.id,
             "time_label": self.time_label,
             "total": total,
+            "initial_total": initial_total if initial_total is not None else total,
             "next_page": next_page,
             "complete": bool(complete),
-            "saved_at": self.now().astimezone(SHANGHAI).isoformat(),
+            "started_at": self.started_at.astimezone(SHANGHAI).isoformat(),
+            "saved_at": now.isoformat(),
             "rows": [asdict(row) for row in rows],
         }
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
+        self.saved_at = now
 
     def discard(self) -> None:
+        self.started_at = None
+        self.saved_at = None
         try:
             self.path.unlink()
         except FileNotFoundError:
             pass
+
+
+def _parse_stamp(value: object) -> dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=SHANGHAI)
+    return stamp
+
+
+def _repeat_means_last_page(
+    source,
+    time_label: str,
+    page: int,
+    previous: list[tuple],
+    rows: list[ListingRow],
+    total: int | None,
+    policy: WaitPolicy,
+    *,
+    page_interval: float,
+    log,
+    tag: str,
+) -> bool:
+    """True when page ``page`` repeating page ``page - 1`` is the site answering past the end.
+
+    Only when the site gave no total, every page so far was full, and at least two
+    distinct full pages were seen (so the page parameter demonstrably works). One more
+    page is requested: past the end the site keeps answering with the last page, while
+    a stuck or flaky pager gives something else. Anything else stays an error.
+    """
+    if total is not None or len(rows) < 2 * PAGE_SIZE or len(rows) % PAGE_SIZE:
+        return False
+    if page_interval:
+        policy.sleep(page_interval)
+    body = fetch_clear(source, time_label, page + 1, policy, log=log)
+    batch, page_total = parse_listing_document(body)
+    if [row.identity() for row in batch] != previous:
+        log(f"{tag}{time_label} 第 {page} 页重复上一页，但第 {page + 1} 页又不同，翻页不稳定。")
+        return False
+    if page_total is not None and page_total != len(rows):
+        return False
+    log(
+        f"{tag}{time_label} 第 {page}、{page + 1} 页都与第 {page - 1} 页相同；网站没有给出总条数，"
+        f"累计 {len(rows)} 行正好是每页 {PAGE_SIZE} 行的整数倍，按「末页正好 {PAGE_SIZE} 行、再往后重复末页」结束。"
+    )
+    return True
 
 
 def collect_query(
@@ -1253,7 +1424,10 @@ def collect_query(
 
     start_page = 1
     rows: list[ListingRow] = []
+    # ``total`` is the latest stated count and decides the last page;
+    # ``initial_total`` is the first one seen in this window and bounds the drift.
     total: int | None = None
+    initial_total: int | None = None
     resumed = False
     saved_total: int | None = None
     if checkpoint is not None:
@@ -1265,12 +1439,19 @@ def collect_query(
                 return list(loaded_rows)
             rows = list(loaded_rows)
             total = loaded.get("total")
+            initial_total = loaded.get("initial_total", total)
             saved_total = total
             start_page = int(loaded.get("next_page") or 1)
             resumed = start_page > 1 or bool(rows)
+            log(f"{tag}{time_label} 从检查点续抓：已有 {len(rows)} 行，从第 {start_page} 页开始")
+        else:
+            if checkpoint.skipped:
+                log(f"{tag}{time_label} {checkpoint.skipped}")
+            checkpoint.begin()
 
     while True:
-        previous: list[tuple] | None = None
+        # A resumed run compares its first page with the last page in the checkpoint.
+        previous: list[tuple] | None = [row.identity() for row in rows[-PAGE_SIZE:]] or None
         restarted = False
         first_after_resume = resumed
         for page in range(start_page, MAX_PAGES + 1):
@@ -1287,29 +1468,52 @@ def collect_query(
                     )
                     rows = []
                     total = None
+                    initial_total = None
                     saved_total = None
                     resumed = False
                     start_page = 1
                     if checkpoint is not None:
                         checkpoint.discard()
+                        checkpoint.begin()
                     restarted = True
                     break
             if page_total is not None:
                 if total is None:
                     total = page_total
+                    if initial_total is None:
+                        initial_total = page_total
                 elif page_total != total:
-                    raise SourceError(f"{time_label} 总条数从 {total} 变成 {page_total}，停止且不写文件。")
+                    base = initial_total if initial_total is not None else total
+                    shown = _drift_text(base, page_total)
+                    if not total_drift_ok(base, page_total):
+                        raise SourceError(
+                            f"{time_label} 第 {page} 页总条数从 {base} 变成 {page_total}（{shown}，超过 "
+                            f"{TOTAL_DRIFT_PERCENT}%），停止且不写文件。"
+                        )
+                    log(
+                        f"{tag}{time_label} 第 {page} 页总条数从 {total} 变成 {page_total}"
+                        f"（相对本窗口最初的 {base} 条{shown}，不超过 {TOTAL_DRIFT_PERCENT}%），"
+                        "继续翻页，按最新总数判断末页。"
+                    )
+                    total = page_total
             identities = [row.identity() for row in batch]
             if previous is not None and identities == previous and identities:
+                if _repeat_means_last_page(
+                    source, time_label, page, previous, rows, total, policy,
+                    page_interval=page_interval, log=log, tag=tag,
+                ):
+                    break
                 raise SourceError(f"{time_label} 第 {page} 页与上一页相同，翻页没有前进。不写文件。")
             previous = identities
             if not batch:
-                if total not in (None, len(rows)):
+                if not _count_ok(len(rows), total, initial_total):
                     raise SourceError(
                         f"{time_label} 第 {page} 页是空的，但总条数是 {total}，已收集 {len(rows)}。不写文件。"
                     )
                 if checkpoint is not None:
-                    checkpoint.save(rows, total, page, total is not None and len(rows) == total)
+                    checkpoint.save(
+                        rows, total, page, total is not None, initial_total=initial_total,
+                    )
                 break
             rows.extend(batch)
             if total is not None:
@@ -1320,15 +1524,15 @@ def collect_query(
             else:
                 log(f"{tag}{time_label} 第 {page} 页 {len(batch)} 行（累计 {len(rows)}）")
             if checkpoint is not None:
-                checkpoint.save(rows, total, page + 1, False)
-            if total is not None and len(rows) > total:
-                raise SourceError(
-                    f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
-                )
-            if total is not None and len(rows) == total:
+                checkpoint.save(rows, total, page + 1, False, initial_total=initial_total)
+            if total is not None and len(rows) >= total:
+                if not _count_ok(len(rows), total, initial_total):
+                    raise SourceError(
+                        f"{time_label} 已收集 {len(rows)} 行，超过页面说的 {total} 条。不写文件。"
+                    )
                 break
             if len(batch) < PAGE_SIZE:
-                if total is not None and len(rows) != total:
+                if not _count_ok(len(rows), total, initial_total):
                     raise SourceError(
                         f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。"
                     )
@@ -1338,12 +1542,53 @@ def collect_query(
         if restarted:
             continue
         break
-    if total is not None and len(rows) != total:
+    if not _count_ok(len(rows), total, initial_total):
         raise SourceError(f"{time_label} 页面显示共 {total} 条，实际收集 {len(rows)} 条。不写文件。")
+    if total is not None and initial_total is not None and initial_total != total:
+        log(
+            f"{tag}{time_label} 抓取中总条数变过（{initial_total} → {total}），实际收集 {len(rows)} 条，"
+            f"相对最初的 {initial_total} 条{_drift_text(initial_total, len(rows))}，不超过 {TOTAL_DRIFT_PERCENT}%。"
+        )
     if checkpoint is not None:
-        checkpoint.save(rows, total, (math.ceil(len(rows) / PAGE_SIZE) + 1) if rows else 1, True)
+        checkpoint.save(
+            rows, total, (math.ceil(len(rows) / PAGE_SIZE) + 1) if rows else 1, True,
+            initial_total=initial_total,
+        )
     log(f"{tag}{time_label} 共 {len(rows)} 条")
     return rows
+
+
+def total_drift_ok(initial: int, current: int) -> bool:
+    """True when ``current`` is within TOTAL_DRIFT_PERCENT of ``initial``, edge inclusive.
+
+    Exact integer arithmetic, so 200 → 210 (exactly 5%) passes and 200 → 211 does not.
+    A window that started at 0 tolerates no change.
+    """
+    if current == initial:
+        return True
+    if initial <= 0:
+        return False
+    return abs(current - initial) * 100 <= initial * TOTAL_DRIFT_PERCENT
+
+
+def _count_ok(count: int, total: int | None, initial_total: int | None) -> bool:
+    """Collected rows agree with the stated total.
+
+    Exact while the total never changed. After it drifted, rows added or withdrawn
+    while paging shift what each page shows, so the count has to be within the same
+    tolerance of the window's first total instead.
+    """
+    if total is None or count == total:
+        return True
+    if initial_total is None or initial_total == total:
+        return False
+    return total_drift_ok(initial_total, count)
+
+
+def _drift_text(initial: int, current: int) -> str:
+    if initial <= 0:
+        return f"变化 {current - initial:+d} 条"
+    return f"变化 {current - initial:+d} 条，{(current - initial) * 100 / initial:+.2f}%"
 
 
 _DOC_JS = """(() => {
@@ -1387,22 +1632,36 @@ _FORM_JS = """(() => {
 })()"""
 
 
-def _post_expression(params: dict[str, str]) -> str:
+def _post_expression(params: dict[str, str], timeout: float = FETCH_TIMEOUT) -> str:
     form = json.dumps(params, ensure_ascii=False)
     url = json.dumps(SELECT_URL)
+    limit_ms = int(timeout * 1000)
     return f"""(async () => {{
   const form = {form};
-  const response = await fetch({url}, {{
-    method: "POST",
-    credentials: "include",
-    headers: {{
-      "Accept": "application/json, text/javascript, */*; q=0.01",
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-      "X-Requested-With": "XMLHttpRequest"
-    }},
-    body: new URLSearchParams(form).toString()
-  }});
-  const text = await response.text();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), {limit_ms});
+  let response, text;
+  try {{
+    response = await fetch({url}, {{
+      method: "POST",
+      credentials: "include",
+      signal: controller.signal,
+      headers: {{
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest"
+      }},
+      body: new URLSearchParams(form).toString()
+    }});
+    text = await response.text();
+  }} catch (error) {{
+    if (error && error.name === "AbortError") {{
+      return JSON.stringify({{timeout: true}});
+    }}
+    throw error;
+  }} finally {{
+    clearTimeout(timer);
+  }}
   const limit = 800000;
   return JSON.stringify({{
     status: response.status,
@@ -1488,6 +1747,9 @@ class ChromeListingSource:
         self.wait_policy = WaitPolicy()
         self.human_queries = 0
         self.auto_refreshes = 0
+        self.relaunches = 0
+        self.max_relaunches = MAX_RELAUNCHES
+        self.log = print
         self._navigated = False
         self._navigated_for_gate = False
 
@@ -1502,10 +1764,16 @@ class ChromeListingSource:
                     f"{self.port} 端口上没有调试接口。先自己启动 Chrome，或去掉 --no-launch。"
                 )
             self.process = launch(self.port, self.profile, url=ENTRY_URL, headless=False)
+        self._attach()
+        self._open_entry(policy)
+
+    def _attach(self) -> None:
         self.connection = CdpConnection(
             page_websocket(self.port, new_tab_url=ENTRY_URL, prefer_host="fangdi.com.cn"),
-            timeout=60,
+            timeout=CDP_TIMEOUT,
         )
+
+    def _open_entry(self, policy: WaitPolicy) -> None:
         self._ensure_entry_once()
         self._wait_entry(policy)
         self._mark_window()
@@ -1513,8 +1781,13 @@ class ChromeListingSource:
 
     def _evaluate(self, expression: str, *, await_promise: bool = True) -> object:
         if self.connection is None:
-            raise SourceError("还没有连上浏览器")
+            raise BrowserLost("浏览器连接已断开，重连没有成功。进度已存，重跑同一条命令会接着抓。")
         return self.connection.evaluate(expression, await_promise=await_promise)
+
+    def browser_alive(self) -> bool:
+        if self.process is not None and self.process.poll() is not None:
+            return False
+        return browser_running(self.port)
 
     def _document(self) -> tuple[str, str]:
         try:
@@ -1586,6 +1859,10 @@ class ChromeListingSource:
         if not isinstance(raw, str):
             raise SourceError("页面里的挂牌请求没有返回内容")
         payload = json.loads(raw)
+        if payload.get("timeout"):
+            raise PageFetchTimeout(
+                f"页面内请求 selectOldHouse 超过 {FETCH_TIMEOUT:g} 秒没有返回，已中止（浏览器还在，是网站没响应）"
+            )
         if payload.get("truncated"):
             raise SourceError("结果页超出读取上限，没有截断后继续。不写文件。")
         status = payload.get("status")
@@ -1610,6 +1887,8 @@ class ChromeListingSource:
             try:
                 self.reconnect()
                 self.connection.call("Page.navigate", {"url": ENTRY_URL})
+            except (CrawlInterrupted, SourceBlocked):
+                raise
             except Exception:
                 return False
         self._navigated = True
@@ -1672,14 +1951,13 @@ class ChromeListingSource:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
                     info.update({k: bool(parsed.get(k)) for k in ("district", "region", "time")})
-            print(
+            self.log(
                 f"预填：区域={'✓' if info['district'] else '✗'} 板块={'✓' if info['region'] else '✗'} "
-                f"时间={'✓' if info['time'] else '✗'}",
-                flush=True,
+                f"时间={'✓' if info['time'] else '✗'}"
             )
         except (CdpError, json.JSONDecodeError):
             pass
-        print("请在 Chrome 里输入验证码并点「查询」，结果出来后这里自动继续翻页。", flush=True)
+        self.log("请在 Chrome 里输入验证码并点「查询」，结果出来后这里自动继续翻页。")
 
     def wait_human_submitted(self, policy: WaitPolicy) -> None:
         def classify() -> str:
@@ -1714,7 +1992,7 @@ class ChromeListingSource:
             self.connection.call("Page.navigate", {"url": target})
             self._navigated_for_gate = True
         except CdpError as exc:
-            print(f"无法自动打开查询页，请在 Chrome 里打开：{target}（{exc}）", flush=True)
+            self.log(f"无法自动打开查询页，请在 Chrome 里打开：{target}（{exc}）")
 
     def screenshot(self) -> str:
         directory = self.profile.parent / "captcha"
@@ -1735,16 +2013,51 @@ class ChromeListingSource:
             return f"{path}（截图失败：{exc}）"
 
     def reconnect(self) -> None:
+        """Reattach to the same Chrome, or restart it with the same profile if it exited.
+
+        Raises ``BrowserLost`` when Chrome exited and may not or could not be restarted.
+        A restarted Chrome opens the entry page and waits like ``start`` does: a
+        challenge there is left to the person (or stops under ``--captcha exit``).
+        """
         old, self.connection = self.connection, None
         if old is not None:
             try:
                 old.close()
             except Exception:
                 pass
-        self.connection = CdpConnection(
-            page_websocket(self.port, prefer_host="fangdi.com.cn", new_tab_url=ENTRY_URL),
-            timeout=60,
+        if browser_running(self.port):
+            self._attach()
+            return
+        self._relaunch()
+        self._attach()
+        self._open_entry(self.wait_policy)
+
+    def _relaunch(self) -> None:
+        process = self.process
+        code = process.poll() if process is not None else None
+        exited = f"（退出码 {code}）" if code is not None else ""
+        if not self.launch_browser:
+            raise BrowserLost(
+                f"浏览器已经退出{exited}，{self.port} 端口没有调试接口；--no-launch 时不自动重启。"
+                "进度已存，启动 Chrome 后重跑同一条命令会接着抓。"
+            )
+        if self.relaunches >= self.max_relaunches:
+            raise BrowserLost(
+                f"浏览器已经退出{exited}，本次已经重启过 {self.relaunches} 次，不再重启。"
+                "进度已存，重跑同一条命令会接着抓。"
+            )
+        self.relaunches += 1
+        self.log(
+            f"浏览器进程已退出{exited}，用同一个 profile 重启（{self.relaunches}/{self.max_relaunches}），"
+            "然后从当前页继续。"
         )
+        self.process = None
+        self._navigated = False
+        self._navigated_for_gate = False
+        try:
+            self.process = launch(self.port, self.profile, url=ENTRY_URL, headless=False)
+        except SourceError as exc:
+            raise BrowserLost(f"浏览器重启失败：{exc}\n进度已存，重跑同一条命令会接着抓。") from exc
 
     def page_blocked(self) -> bool:
         try:
@@ -1852,6 +2165,47 @@ def _write_plate_document(root: Path, plate: Plate, document: dict, *, dry_run: 
     return True
 
 
+def _stamp_text(stamp: dt.datetime | None) -> str:
+    if stamp is None:
+        return "未知"
+    return stamp.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def window_timing(cp_1m: Checkpoint | None, cp_3m: Checkpoint | None) -> str | None:
+    """Both windows' start and save times, for messages. None without checkpoints."""
+    if cp_1m is None or cp_3m is None or cp_1m.saved_at is None or cp_3m.saved_at is None:
+        return None
+    return (
+        f"1个月 开始 {_stamp_text(cp_1m.started_at)}、保存 {_stamp_text(cp_1m.saved_at)}；"
+        f"3个月 开始 {_stamp_text(cp_3m.started_at)}、保存 {_stamp_text(cp_3m.saved_at)}"
+    )
+
+
+def check_window_span(plate: Plate, cp_1m: Checkpoint | None, cp_3m: Checkpoint | None) -> None:
+    """Refuse a 1-month / 3-month pair that was not read in one sitting.
+
+    The prefix check assumes both windows show the same moment. Listings added or
+    withdrawn between them make it fail (万里 2026-12-13: 12 hours apart) or, worse,
+    pass on a shifted boundary. The check itself is never loosened; the pair has to
+    be read again together.
+    """
+    timing = window_timing(cp_1m, cp_3m)
+    if timing is None:
+        return
+    first = cp_1m.started_at or cp_1m.saved_at
+    last = cp_3m.saved_at
+    span = last - first
+    if span <= MAX_WINDOW_SPAN:
+        return
+    hours = span.total_seconds() / 3600
+    limit = MAX_WINDOW_SPAN.total_seconds() / 3600
+    raise WindowsOutOfSync(
+        f"1个月 和 3个月 不是同一段时间抓的：{timing}，前后跨 {hours:.1f} 小时，超过 {limit:g} 小时。"
+        "这期间挂牌会新增或下架，两个窗口对不上，不做前缀校验，也不写文件。"
+        f"需要两个窗口一起重抓：确认后用 --no-resume --plates {plate.id or 'district'} 重跑这个板块。"
+    )
+
+
 def crawl_plates(
     root: Path,
     source,
@@ -1914,14 +2268,21 @@ def crawl_plates(
                 plate_name=plate.name,
                 checkpoint=cp_3m,
             )
-            document = build_signal(
-                one_month,
-                three_month,
-                query_date=query_date,
-                plate=plate,
-                approved=approved_names(root, slug=plate.slug),
-                announced=announced_names(root, plate.slug),
-            )
+            check_window_span(plate, cp_1m, cp_3m)
+            try:
+                document = build_signal(
+                    one_month,
+                    three_month,
+                    query_date=query_date,
+                    plate=plate,
+                    approved=approved_names(root, slug=plate.slug),
+                    announced=announced_names(root, plate.slug),
+                )
+            except PrefixError as exc:
+                timing = window_timing(cp_1m, cp_3m)
+                if timing is None:
+                    raise
+                raise PrefixError(f"{exc}（{timing}）") from exc
             wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
             if wrote and plate.slug == "caoyang":
                 wrote_caoyang = True
@@ -1930,9 +2291,13 @@ def crawl_plates(
                     cp_1m.discard()
                 if cp_3m is not None:
                     cp_3m.discard()
-        except CrawlInterrupted:
+        except CrawlInterrupted as exc:
+            log(f"{plate.name}: {exc}")
             if checkpoint_dir is not None:
                 log(f"进度检查点目录：{Path(checkpoint_dir)}")
+            rest = [item.name for item in plates[index:]]
+            if rest:
+                log(f"整个运行停止，后面 {len(rest)} 个板块没有开始：{'、'.join(rest)}。")
             raise
         except SourceBlocked:
             raise
@@ -1949,6 +2314,22 @@ def crawl_plates(
     if hasattr(source, "human_queries"):
         log(f"本次人工验证码 {int(getattr(source, 'human_queries') or 0)} 次")
     return (1 if failed else 0), wrote_caoyang
+
+
+def _flush_print(message: str) -> None:
+    print(message, flush=True)
+
+
+def timestamped(log=None, now=None):
+    """Prefix each logged message with Beijing time, so a stall shows in the log itself."""
+    sink = _flush_print if log is None or log is print else log
+    clock = now or (lambda: dt.datetime.now(SHANGHAI))
+
+    def emit(message: object) -> None:
+        stamp = clock().astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+        sink(f"[{stamp}] {message}")
+
+    return emit
 
 
 def run_listings(
@@ -2016,12 +2397,17 @@ def run_listings(
 
     refuse_in_ci()
     require_visible_desktop()
+    log = timestamped(log)
     chosen = policy or WaitPolicy(mode=captcha, timeout=captcha_timeout)
     if chosen.mode != captcha or chosen.timeout != captcha_timeout:
         chosen = replace(chosen, mode=captcha, timeout=captcha_timeout)
+    if chosen.prompt is _prompt:
+        chosen = replace(chosen, prompt=log)
 
     maker = source_factory or (lambda: ChromeListingSource(port=port, profile=profile, launch_browser=launch_browser))
     source = maker()
+    if hasattr(source, "log"):
+        source.log = log
     query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
     code = 0
     wrote_caoyang = False

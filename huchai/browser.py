@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -46,7 +47,7 @@ _PAGE_STATE_JS = """(() => {
     url: location.href,
     title: document.title,
     cookie: cookie,
-    challenge: document.documentElement.innerHTML.includes("$_ts"),
+    challenge: document.documentElement ? document.documentElement.innerHTML.includes("$_ts") : false,
     snippet: text,
   });
 })()"""
@@ -154,23 +155,84 @@ def launch(
     command = chrome_args(binary, port, profile, url, headless=headless)
     print("正在启动浏览器窗口：")
     print("  " + " ".join(command))
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    log_path = chrome_log_path(profile)
+    with open(log_path, "ab") as sink:
+        sink.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(command)}\n".encode("utf-8"))
+        sink.flush()
+        offset = sink.tell()
+        process = subprocess.Popen(
+            command,
+            stdout=sink,
+            stderr=sink,
+            start_new_session=True,
+        )
     for _ in range(60):
         if browser_running(port):
             return process
         if process.poll() is not None:
-            raise SourceError(
-                f"浏览器启动后立刻退出（退出码 {process.returncode}）。"
-                "手动跑一遍上面的命令看看报什么错。"
-            )
+            output = _tail(log_path, offset)
+            parts = [f"浏览器启动后立刻退出（退出码 {process.returncode}）。"]
+            if output:
+                parts.append(f"Chrome 输出（完整日志 {log_path}）：\n{output}")
+            else:
+                parts.append(f"Chrome 没有输出，日志在 {log_path}。")
+            lock_hint = stale_profile_lock(profile)
+            if lock_hint:
+                parts.append(lock_hint)
+            raise SourceError("\n".join(parts))
         time.sleep(0.5)
     process.terminate()
-    raise SourceError(f"浏览器起来了，但 {port} 端口没有调试接口。检查端口是否被占用。")
+    raise SourceError(f"浏览器起来了，但 {port} 端口没有调试接口。检查端口是否被占用。日志在 {log_path}。")
+
+
+def chrome_log_path(profile: Path) -> Path:
+    return profile.with_name(profile.name + "-chrome.log")
+
+
+def _tail(path: Path, offset: int, limit: int = 2000) -> str:
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(offset)
+            data = handle.read()
+    except OSError:
+        return ""
+    return data[-limit:].decode("utf-8", "replace").strip()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def stale_profile_lock(profile: Path) -> str | None:
+    """Describe a SingletonLock that no live Chrome on this machine holds.
+
+    Only reports. Removing the lock is left to a person, who can check that no
+    other Chrome is using the profile.
+    """
+    if sys.platform.startswith("win"):
+        return None
+    lock = Path(profile) / "SingletonLock"
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return None
+    host, _, pid_text = target.rpartition("-")
+    if not host or not pid_text.isdigit():
+        return None
+    advice = f"确认没有 Chrome 在用这个 profile 后，可以手动删除 {lock} 再重跑；爬虫不会自动删除。"
+    if host != socket.gethostname():
+        return f"profile 锁 {lock} 指向另一台机器 {host} 上的进程 {pid_text}，Chrome 会拒绝启动。{advice}"
+    if not _pid_alive(int(pid_text)):
+        return f"profile 锁 {lock} 指向的进程 {pid_text} 已经不存在，像是上次异常退出留下的残留锁。{advice}"
+    return None
 
 
 def on_site(state: dict, page_url: str) -> bool:
