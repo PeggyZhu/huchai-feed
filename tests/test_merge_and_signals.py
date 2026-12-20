@@ -26,18 +26,18 @@ class HistoryTests(unittest.TestCase):
     def test_archives_keep_the_hand_curated_anchors(self):
         latest = load_json(ROOT / "fangdi.json")
         months = {row["key"]: row for row in latest["monthly"]}
-        days = {row["key"]: row for row in latest["daily"]}
         self.assertEqual(months["2026-09"]["deals"], 23581)
         self.assertEqual(months["2026-09"]["yoy"], 15.7)
         self.assertEqual(months["2026-10"]["deals"], 24653)
         self.assertNotIn("partial", months["2026-10"])
+        hand = load_json(ROOT / "snapshots" / BASELINE_NAME)
+        days = {row["key"]: row for row in hand["daily"]}
         self.assertEqual(days["2026-10-11"]["deals"], 1615)
         self.assertEqual(days["2026-10-17"]["deals"], 1631)
         self.assertEqual(days["2026-10-31"]["deals"], 1505)
         self.assertEqual(days["2026-11-01"]["deals"], 1071)
         self.assertNotIn("origin", days["2026-11-01"])
-        baseline = load_json(ROOT / "snapshots" / BASELINE_NAME)
-        self.assertIsNone(baseline["mtd"]["deals"])
+        self.assertIsNone(hand["mtd"]["deals"])
         self.assertEqual(
             load_json(ROOT / "snapshots" / "index.json"),
             index_document(load_history(ROOT)),
@@ -78,14 +78,14 @@ class MergeTests(unittest.TestCase):
         self.assertIn("2026-11-13", merged["mtd"]["note"])
 
     def test_same_day_again_is_a_no_op(self):
-        current = load_json(ROOT / "fangdi.json")
+        current = load_json(ROOT / "snapshots" / BASELINE_NAME)
         observed = Observation("2026-11-01", 1071)
         merged, changed = merge_observation(current, observed, updated="2026-11-14")
         self.assertFalse(changed)
         self.assertEqual(merged, current)
 
     def test_refuses_to_replace_a_hand_curated_day(self):
-        current = load_json(ROOT / "fangdi.json")
+        current = load_json(ROOT / "snapshots" / BASELINE_NAME)
         with self.assertRaises(ValueError):
             merge_observation(current, Observation("2026-11-01", 999), updated="2026-11-14")
 

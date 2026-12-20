@@ -177,6 +177,7 @@ class ImportTests(unittest.TestCase):
         root = live_copy(self)
         latest = load_json(root / "fangdi.json")
         existing = {row["key"]: row["deals"] for row in latest["daily"]}
+        unmarked = {row["key"] for row in latest["daily"] if "origin" not in row}
         taken = {path.stem for path in history_paths(root)}
         trade = dt.date.fromisoformat(latest["asOf"]) + dt.timedelta(days=1)
         while trade.isoformat() in existing:
@@ -210,8 +211,8 @@ class ImportTests(unittest.TestCase):
         october = next(row for row in merged["monthly"] if row["key"] == "2026-10")
         self.assertEqual(october["deals"], 24653)
         self.assertNotIn("partial", october)
-        self.assertEqual(days["2026-11-01"]["deals"], 1071)
-        self.assertNotIn("origin", days["2026-11-01"])
+        for key in unmarked:
+            self.assertNotIn("origin", days[key])
         for name, blob in archives.items():
             self.assertEqual((root / "snapshots" / name).read_bytes(), blob)
 
