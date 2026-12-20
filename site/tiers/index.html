@@ -55,7 +55,7 @@
       letter-spacing: 0.2em;
       writing-mode: vertical-rl;
     }
-    main { max-width: 880px; margin: 0 auto; padding: 8px 20px 40px; }
+    main { max-width: 1040px; margin: 0 auto; padding: 8px 20px 40px; }
     .banner-note, .conclusion, .card, .panel {
       background: var(--card);
       border: 1px solid var(--line);
@@ -155,7 +155,7 @@
     table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
     th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
     th { color: var(--muted); font-weight: 600; }
-    footer { max-width: 880px; margin: 0 auto; padding: 0 20px 40px; font-size: 14px; }
+    footer { max-width: 1040px; margin: 0 auto; padding: 0 20px 40px; font-size: 14px; }
     footer p { margin: 0 0 8px; }
     .loading { color: var(--muted); }
     .fresh { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0 4px; font-size: 13px; }
@@ -197,7 +197,9 @@
     }
     .tag-hot { background: #f6e3dc; color: var(--red); }
     .tag-new { background: #fff1b8; color: #6b4c00; font-weight: 650; }
-    .alert-table td { vertical-align: top; }
+    .alert-table td { vertical-align: top; white-space: nowrap; }
+    .alert-table td.tags { white-space: normal; min-width: 10em; }
+    .alert-table .sub { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
     .alert-table tr.is-new td { background: #fff8d9; }
     .alert-table td.name { white-space: nowrap; font-weight: 650; }
     svg.trend { display: inline-block; width: 64px; height: 18px; vertical-align: middle; }
@@ -482,25 +484,17 @@
       return svg;
     }
 
-    function profileText(profile) {
-      if (!profile) return "未知";
-      const bits = [profile.判定];
-      if (profile.总楼层中位数 != null) bits.push(profile.总楼层中位数 + " 层");
-      if (profile.面积中位数 != null) bits.push(profile.面积中位数 + "㎡");
-      return bits.join(" · ");
-    }
-
     function moveText(row) {
       if (row.新挂 == null && row.撤牌 == null) return "—";
-      return "新挂 " + (row.新挂 == null ? "—" : row.新挂) + " / 撤牌 " + (row.撤牌 == null ? "—" : row.撤牌);
+      return "+" + (row.新挂 == null ? "—" : row.新挂) + " / −" + (row.撤牌 == null ? "—" : row.撤牌);
     }
 
     function alertTable(rows, withPlate) {
       const wrap = el("div", "scroll");
       const table = el("table", "listing-table alert-table");
       const head = el("tr");
-      const columns = ["级别", "小区"].concat(withPlate ? ["板块"] : []).concat([
-        "近1月/前2月", "相对板块", "偶然概率", "新挂/撤牌", "画像", "首次出现 · 连续", "趋势", "标签", "核验",
+      const columns = ["级别", "小区"].concat([
+        "近1月/前2月", "相对板块", "偶然概率", "新挂/撤牌", "画像", "首次出现", "趋势", "标签", "核验",
       ]);
       columns.forEach((name) => head.append(el("th", null, name)));
       table.append(head);
@@ -513,18 +507,21 @@
         name.append(document.createTextNode(row.小区));
         if (row.键类型 && row.键类型 !== "名称") name.append(el("span", "tag", "地址推定"));
         if (row.状态 === "新出现") name.append(el("span", "tag tag-new", "新"));
+        if (withPlate) name.append(el("span", "sub", row.板块));
         tr.append(name);
-        if (withPlate) tr.append(el("td", null, row.板块));
         tr.append(el("td", "num", row.近1个月 + " / " + row.前2个月));
         tr.append(el("td", "ratio", row.相对倍数 ? row.相对倍数 + "×" : "冷启动"));
         tr.append(el("td", "num", row.偶然概率));
         tr.append(el("td", null, moveText(row)));
-        tr.append(el("td", null, profileText(row.画像)));
-        tr.append(el("td", null, row.首次出现日 ? row.首次出现日 + " · " + row.连续次数 + " 次" + (row.状态 ? "（" + row.状态 + "）" : "") : "—"));
+        tr.append(profileCell(row.画像));
+        const first = el("td");
+        first.append(document.createTextNode(row.首次出现日 ? row.首次出现日.slice(5) : "—"));
+        if (row.状态) first.append(el("span", "sub", row.状态 + " · 连续 " + row.连续次数 + " 次"));
+        tr.append(first);
         const trend = el("td");
         trend.append(trendSvg(row.趋势));
         tr.append(trend);
-        const tags = el("td");
+        const tags = el("td", "tags");
         tags.append(tagList(row));
         tr.append(tags);
         tr.append(el("td", null, row.核验 || ""));
@@ -532,6 +529,16 @@
       });
       wrap.append(table);
       return wrap;
+    }
+
+    function profileCell(profile) {
+      const cell = el("td");
+      cell.append(document.createTextNode((profile && profile.判定) || "未知"));
+      const bits = [];
+      if (profile && profile.总楼层中位数 != null) bits.push(profile.总楼层中位数 + " 层");
+      if (profile && profile.面积中位数 != null) bits.push(profile.面积中位数 + "㎡");
+      if (bits.length) cell.append(el("span", "sub", bits.join(" · ")));
+      return cell;
     }
 
     function renderAlerts(alerts) {
@@ -643,8 +650,8 @@
         tr.append(el("td", "num", row.近1个月 + " / " + row.前2个月));
         tr.append(el("td", "ratio", row.相对倍数 ? row.相对倍数 + "×" : "冷启动"));
         tr.append(el("td", "num", row.偶然概率));
-        tr.append(el("td", null, profileText(row.画像)));
-        const tags = el("td");
+        tr.append(profileCell(row.画像));
+        const tags = el("td", "tags");
         tags.append(tagList(row));
         tr.append(tags);
         tr.append(el("td", null, row.核验 || ""));
