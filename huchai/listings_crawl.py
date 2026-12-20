@@ -44,6 +44,14 @@ from huchai.browser import (
 from huchai.cdp import CdpConnection, CdpError, CdpTimeout, page_websocket
 from huchai.errors import SourceBlocked, SourceError
 from huchai.listings import ratio_of, ratio_text
+from huchai.listings_alerts import (
+    DEFAULT_ROWS_DIR,
+    alert_summary_line,
+    attach_history,
+    enrich_document,
+    guard_rows_dir,
+    write_row_archive,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -919,7 +927,7 @@ def build_signal(
     title = "曹杨板块挂牌增速" if selected.slug == "caoyang" else f"{selected.name}挂牌增速"
     source_line = f"上海市网上房地产 二手房 挂牌（{selected.name}，按挂牌时间筛选）"
 
-    return {
+    document = {
         "标题": title,
         "口径": "挂牌存量",
         "查询日": query_date,
@@ -958,6 +966,7 @@ def build_signal(
         },
         "限制": limits,
     }
+    return enrich_document(document, last_rows, prev_rows)
 
 
 def format_summary(document: dict) -> str:
@@ -2206,6 +2215,34 @@ def check_window_span(plate: Plate, cp_1m: Checkpoint | None, cp_3m: Checkpoint 
     )
 
 
+def _write_with_history(
+    root: Path,
+    plate: Plate,
+    document: dict,
+    one_month: list[ListingRow],
+    three_month: list[ListingRow],
+    query_date: str,
+    rows_dir: Path | None,
+    *,
+    dry_run: bool,
+    log,
+) -> bool:
+    """Write the plate file; with a local rows_dir also compare with and save the per-listing archive."""
+    last_rows, prev_rows = split_by_prefix(one_month, three_month)
+    if rows_dir is not None:
+        attach_history(document, rows_dir, plate.slug, query_date, last_rows, prev_rows, log=log)
+        if "跨快照" not in document:
+            log(f"{plate.name}：本机没有更早的逐套存档，只用单次快照的规则。")
+    wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
+    if wrote and rows_dir is not None:
+        try:
+            path = write_row_archive(rows_dir, plate.slug, query_date, last_rows, prev_rows)
+            log(f"逐套存档（只在本机）：{path}")
+        except OSError as exc:
+            log(f"逐套存档没有写成（{exc}），板块文件已经写好，下次跨快照比较会缺这一期。")
+    return wrote
+
+
 def crawl_plates(
     root: Path,
     source,
@@ -2217,11 +2254,16 @@ def crawl_plates(
     checkpoint_dir: Path | None = None,
     no_resume: bool = False,
     page_interval: float = PAGE_INTERVAL,
+    rows_dir: Path | None = None,
     log=print,
 ) -> tuple[int, bool]:
-    """Crawl and write plate documents with an already started source."""
+    """Crawl and write plate documents with an already started source.
+
+    The second value is True when any plate file was written. With rows_dir,
+    each written plate also gets a local per-listing archive there.
+    """
     failed = False
-    wrote_caoyang = False
+    wrote_any = False
     checkpoints: dict[tuple[str, str], Checkpoint] = {}
     if checkpoint_dir is not None:
         Path(checkpoint_dir).mkdir(parents=True, exist_ok=True)
@@ -2283,9 +2325,11 @@ def crawl_plates(
                 if timing is None:
                     raise
                 raise PrefixError(f"{exc}（{timing}）") from exc
-            wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
-            if wrote and plate.slug == "caoyang":
-                wrote_caoyang = True
+            wrote = _write_with_history(
+                root, plate, document, one_month, three_month, query_date, rows_dir, dry_run=dry_run, log=log
+            )
+            if wrote:
+                wrote_any = True
             if wrote and not dry_run:
                 if cp_1m is not None:
                     cp_1m.discard()
@@ -2313,7 +2357,7 @@ def crawl_plates(
         log(f"本次自动重开查询页 {int(getattr(source, 'auto_refreshes') or 0)} 次（不需要验证码）")
     if hasattr(source, "human_queries"):
         log(f"本次人工验证码 {int(getattr(source, 'human_queries') or 0)} 次")
-    return (1 if failed else 0), wrote_caoyang
+    return (1 if failed else 0), wrote_any
 
 
 def _flush_print(message: str) -> None:
@@ -2351,8 +2395,11 @@ def run_listings(
     checkpoint_dir: Path | None = DEFAULT_CHECKPOINT_DIR,
     no_resume: bool = False,
     page_interval: float = PAGE_INTERVAL,
+    rows_dir: Path | None = None,
     log=print,
 ) -> int:
+    """rows_dir: local per-listing archive. --browser defaults to ~/.huchai/listings-rows;
+    fixture replay archives only when rows_dir is given."""
     root = Path(root).resolve()
     if captcha not in {"wait", "exit"}:
         raise ValueError("captcha 只能是 wait 或 exit")
@@ -2378,14 +2425,12 @@ def run_listings(
             approved=approved_names(root, slug=plate.slug),
             announced=announced_names(root, plate.slug),
         )
-        wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
-        if not dry_run and wrote and plate.slug == "caoyang":
-            from huchai.volume import write_volume_artifacts
-
-            data_path, report_path = write_volume_artifacts(root)
-            log(str(data_path))
-            log(str(report_path))
-            log(str(root / "samples" / "m2" / "listing_backtest.md"))
+        archive = guard_rows_dir(rows_dir, root) if rows_dir is not None else None
+        wrote = _write_with_history(
+            root, plate, document, one_month, three_month, query_date, archive, dry_run=dry_run, log=log
+        )
+        if not dry_run and wrote:
+            _regenerate_site_data(root, log)
         elif dry_run:
             log("dry-run: no files written")
         return 0
@@ -2410,11 +2455,12 @@ def run_listings(
         source.log = log
     query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
     code = 0
-    wrote_caoyang = False
+    wrote_any = False
+    archive = guard_rows_dir(rows_dir if rows_dir is not None else DEFAULT_ROWS_DIR, root)
     try:
         source.start(chosen)
         real_checkpoint_dir = DEFAULT_CHECKPOINT_DIR if checkpoint_dir is None else Path(checkpoint_dir).expanduser()
-        code, wrote_caoyang = crawl_plates(
+        code, wrote_any = crawl_plates(
             root,
             source,
             targets,
@@ -2424,6 +2470,7 @@ def run_listings(
             checkpoint_dir=real_checkpoint_dir,
             no_resume=no_resume,
             page_interval=page_interval,
+            rows_dir=archive,
             log=log,
         )
     except SourceBlocked:
@@ -2433,14 +2480,21 @@ def run_listings(
         if not getattr(source, "leave_open", False):
             source.close()
 
-    if not dry_run and wrote_caoyang:
-        from huchai.volume import write_volume_artifacts
-
-        data_path, report_path = write_volume_artifacts(root)
-        log(str(data_path))
-        log(str(report_path))
-        log(str(root / "samples" / "m2" / "listing_backtest.md"))
+    if not dry_run and wrote_any:
+        _regenerate_site_data(root, log)
     return code
+
+
+def _regenerate_site_data(root: Path, log) -> None:
+    """Any written plate file refreshes site/tiers/data.json and the reports."""
+    from huchai.volume import write_volume_artifacts
+
+    data_path, report_path = write_volume_artifacts(root)
+    log(str(data_path))
+    log(str(report_path))
+    log(str(root / "samples" / "m2" / "listing_backtest.md"))
+    document = json.loads(data_path.read_text(encoding="utf-8"))
+    log(alert_summary_line(document.get("挂牌预警") or {}))
 
 
 __all__ = [

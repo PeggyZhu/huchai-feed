@@ -158,6 +158,55 @@
     footer { max-width: 880px; margin: 0 auto; padding: 0 20px 40px; font-size: 14px; }
     footer p { margin: 0 0 8px; }
     .loading { color: var(--muted); }
+    .fresh { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0 4px; font-size: 13px; }
+    .fresh span {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 3px 10px;
+      white-space: nowrap;
+    }
+    .fresh .stale { background: #ebe7e1; color: #8c857c; border-style: dashed; }
+    .alerts-card { border-left-color: var(--red); }
+    .alerts-card h2 { margin-top: 0; }
+    .summary-line { margin: 0 0 10px; }
+    .summary-line strong { color: var(--red); }
+    .lv {
+      display: inline-block;
+      min-width: 2.6em;
+      text-align: center;
+      border-radius: 6px;
+      padding: 1px 6px;
+      font-size: 13px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .lv-strong { background: var(--red); color: #fff; }
+    .lv-weak { background: #c46a16; color: #fff; }
+    .lv-pending { background: var(--info); color: #fff; }
+    .lv-none { background: #f3efe8; color: var(--muted); font-weight: 500; }
+    .tag {
+      display: inline-block;
+      margin: 0 4px 2px 0;
+      padding: 0 5px;
+      border-radius: 5px;
+      background: #f3efe8;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .tag-hot { background: #f6e3dc; color: var(--red); }
+    .tag-new { background: #fff1b8; color: #6b4c00; font-weight: 650; }
+    .alert-table td { vertical-align: top; }
+    .alert-table tr.is-new td { background: #fff8d9; }
+    .alert-table td.name { white-space: nowrap; font-weight: 650; }
+    svg.trend { display: inline-block; width: 64px; height: 18px; vertical-align: middle; }
+    .warn-share { background: #fff1b8; padding: 0 4px; border-radius: 4px; }
+    details.plate { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 10px; }
+    details.plate summary { font-weight: 600; }
+    .review-list { margin: 0; padding-left: 1.2em; }
+    .review-list li { margin-bottom: 8px; }
+    details.cards > summary { font-size: 15px; letter-spacing: 0.14em; margin: 28px 0 12px; }
     @media (max-width: 640px) {
       h1 { font-size: 30px; letter-spacing: 0.08em; }
       main, header.banner, footer { padding-left: 16px; padding-right: 16px; }
@@ -166,7 +215,7 @@
   </style>
 </head>
 <body>
-  <a class="skip" href="#list">跳到小区</a>
+  <a class="skip" href="#alerts">跳到本期预警</a>
   <header class="banner">
     <p class="stamp">小区</p>
     <div>
@@ -176,11 +225,19 @@
   </header>
   <main>
     <p class="banner-note" id="disclaimer">正在读取套数…</p>
-    <section id="conclusion"></section>
+    <div class="fresh" id="freshness" aria-label="数据新鲜度"></div>
+    <section id="alerts"></section>
+    <section id="review"></section>
+    <section id="areas"></section>
+    <section id="plates"></section>
     <section id="listings"></section>
+    <section id="conclusion"></section>
     <section id="rules"></section>
-    <nav class="jumps" id="jumps" aria-label="小区"></nav>
-    <section id="list"></section>
+    <details class="cards" id="cards">
+      <summary>档位卡片</summary>
+      <nav class="jumps" id="jumps" aria-label="小区"></nav>
+      <section id="list"></section>
+    </details>
   </main>
   <footer id="foot"></footer>
   <noscript><p class="banner-note">需要 JavaScript 才能排版。原始数字在同目录的 <a href="data.json">data.json</a>。</p></noscript>
@@ -345,34 +402,289 @@
       document.getElementById("listings").append(card);
     }
 
-    function renderOtherPlates(plates) {
-      if (!plates || !plates.length) return;
-      plates.forEach((plate) => {
+    function renderApprovedPlates(plates) {
+      const withApproved = (plates || []).filter((plate) => plate.小区 && plate.小区.length);
+      withApproved.forEach((plate) => {
         const card = el("article", "listing-card");
-        const hasApproved = plate.小区 && plate.小区.length;
-        card.append(el("h2", null, "挂牌增速 · " + plate.板块 + (hasApproved ? "（已核小区 + 候选待人工确认）" : "（候选，待人工确认）")));
+        card.append(el("h2", null, "挂牌增速 · " + plate.板块 + "（已核小区）"));
         const board = plate.板块层 || {};
         card.append(el(
           "p",
           "listing-note",
-          "截至 " + plate.查询日 + " 的挂牌存量。板块层：" + board.近1个月 + " 对 " + board.前2个月
-            + "（未去重），去重后 " + board.去重近1个月 + " 对 " + board.去重前2个月
-            + "（倍数 " + board.去重倍数 + "×）。未归入小区：近 1 个月 " + plate.未归入.近1个月
-            + "、前 2 个月 " + plate.未归入.前2个月 + "。" + (hasApproved ? "已核小区由人工确认；下面的候选没有进入已核小区信号。" : "这些候选没有进入已核小区信号。")
+          "截至 " + plate.查询日 + " 的挂牌存量。板块层去重后 " + board.去重近1个月 + " 对 " + board.去重前2个月
+            + "（倍数 " + board.去重倍数 + "×）。已核小区由人工确认；新冒头的小区看上面的「本期预警」。"
         ));
-        if (hasApproved) {
-          card.append(el("h3", null, "已核小区"));
-          card.append(listingTable(plate.小区));
-          card.append(el("h3", null, "候选"));
-        }
-        if (plate.候选 && plate.候选.length) {
-          card.append(listingTable(plate.候选.map((row) => Object.assign({}, row, {
-            小区: row.键类型 && row.键类型 !== "名称" ? row.小区 + "（地址推定）" : row.小区,
-          }))));
-        } else {
-          card.append(el("p", "listing-note", "没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。"));
-        }
+        card.append(listingTable(plate.小区));
         document.getElementById("listings").append(card);
+      });
+    }
+
+    function shanghaiToday() {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
+    }
+
+    function daysSince(day, today) {
+      if (!day) return null;
+      return Math.round((Date.parse(today) - Date.parse(day)) / 86400000);
+    }
+
+    const STALE_DAYS = 10;
+
+    function freshChip(label, day, today) {
+      const days = daysSince(day, today);
+      const stale = days != null && days > STALE_DAYS;
+      const text = label + " " + (day || "—") + (days != null ? "（" + days + " 天前" + (stale ? "，过期" : "") + "）" : "");
+      return el("span", stale ? "stale" : null, text);
+    }
+
+    function renderFreshness(data) {
+      const host = document.getElementById("freshness");
+      const today = shanghaiToday();
+      host.append(freshChip("成交采集日", data.采集日, today));
+      ((data.挂牌预警 && data.挂牌预警.板块概览) || []).forEach((plate) => {
+        host.append(freshChip(plate.板块 + " 挂牌查询日", plate.查询日, today));
+      });
+    }
+
+    function levelBadge(level, pending) {
+      if (level === "强") return el("span", "lv lv-strong", "强");
+      if (level === "弱") return el("span", "lv lv-weak", "弱");
+      if (pending) return el("span", "lv lv-pending", "异动待核");
+      return el("span", "lv lv-none", "—");
+    }
+
+    function tagList(row) {
+      const box = el("span");
+      (row.标签 || []).forEach((tag) => {
+        box.append(el("span", tag === "原热度" || tag === "持续" || tag === "新挂集中" ? "tag tag-hot" : "tag", tag));
+      });
+      (row.降级原因 || []).forEach((reason) => box.append(el("span", "tag", "降级：" + reason)));
+      if (row.片区) box.append(el("span", "tag", row.片区));
+      return box;
+    }
+
+    function trendSvg(points) {
+      if (!points || points.length < 2) return el("span", "note", points && points.length ? "1 期" : "—");
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "trend");
+      svg.setAttribute("viewBox", "0 0 64 18");
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", points.map((p) => p.查询日 + " 近1月" + p.近1个月).join("，"));
+      const max = Math.max(1, ...points.map((p) => p.近1个月));
+      const step = 60 / (points.length - 1);
+      const coords = points.map((p, i) => (2 + i * step).toFixed(1) + "," + (16 - (p.近1个月 / max) * 14).toFixed(1));
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      line.setAttribute("points", coords.join(" "));
+      line.setAttribute("fill", "none");
+      line.setAttribute("stroke", "#9f2d2d");
+      line.setAttribute("stroke-width", "1.5");
+      svg.append(line);
+      return svg;
+    }
+
+    function profileText(profile) {
+      if (!profile) return "未知";
+      const bits = [profile.判定];
+      if (profile.总楼层中位数 != null) bits.push(profile.总楼层中位数 + " 层");
+      if (profile.面积中位数 != null) bits.push(profile.面积中位数 + "㎡");
+      return bits.join(" · ");
+    }
+
+    function moveText(row) {
+      if (row.新挂 == null && row.撤牌 == null) return "—";
+      return "新挂 " + (row.新挂 == null ? "—" : row.新挂) + " / 撤牌 " + (row.撤牌 == null ? "—" : row.撤牌);
+    }
+
+    function alertTable(rows, withPlate) {
+      const wrap = el("div", "scroll");
+      const table = el("table", "listing-table alert-table");
+      const head = el("tr");
+      const columns = ["级别", "小区"].concat(withPlate ? ["板块"] : []).concat([
+        "近1月/前2月", "相对板块", "偶然概率", "新挂/撤牌", "画像", "首次出现 · 连续", "趋势", "标签", "核验",
+      ]);
+      columns.forEach((name) => head.append(el("th", null, name)));
+      table.append(head);
+      rows.forEach((row) => {
+        const tr = el("tr", row.状态 === "新出现" ? "is-new" : null);
+        const level = el("td");
+        level.append(levelBadge(row.级别, (row.标签 || []).includes("异动待核")));
+        tr.append(level);
+        const name = el("td", "name");
+        name.append(document.createTextNode(row.小区));
+        if (row.键类型 && row.键类型 !== "名称") name.append(el("span", "tag", "地址推定"));
+        if (row.状态 === "新出现") name.append(el("span", "tag tag-new", "新"));
+        tr.append(name);
+        if (withPlate) tr.append(el("td", null, row.板块));
+        tr.append(el("td", "num", row.近1个月 + " / " + row.前2个月));
+        tr.append(el("td", "ratio", row.相对倍数 ? row.相对倍数 + "×" : "冷启动"));
+        tr.append(el("td", "num", row.偶然概率));
+        tr.append(el("td", null, moveText(row)));
+        tr.append(el("td", null, profileText(row.画像)));
+        tr.append(el("td", null, row.首次出现日 ? row.首次出现日 + " · " + row.连续次数 + " 次" + (row.状态 ? "（" + row.状态 + "）" : "") : "—"));
+        const trend = el("td");
+        trend.append(trendSvg(row.趋势));
+        tr.append(trend);
+        const tags = el("td");
+        tags.append(tagList(row));
+        tr.append(tags);
+        tr.append(el("td", null, row.核验 || ""));
+        table.append(tr);
+      });
+      wrap.append(table);
+      return wrap;
+    }
+
+    function renderAlerts(alerts) {
+      const root = document.getElementById("alerts");
+      if (!alerts) return;
+      const card = el("article", "listing-card alerts-card");
+      card.append(el("h2", null, "本期预警 · 挂牌异动"));
+      const summary = alerts.摘要 || {};
+      const line = el("p", "summary-line");
+      line.append(el("strong", null, "共 " + (summary.总数 || 0) + " 条（强 " + (summary.强 || 0) + " 条）"));
+      line.append(document.createTextNode(
+        "，弱 " + (summary.弱 || 0) + "，异动待核 " + (summary.异动待核 || 0) + "，片区 " + (summary.片区 || 0)
+          + "，待核验 " + (summary.待核验 || 0) + "。最新查询日 " + (summary.最新查询日 || "—") + "。"
+      ));
+      card.append(line);
+      card.append(el("p", "listing-note", alerts.说明 || ""));
+      if (alerts.条目 && alerts.条目.length) {
+        card.append(alertTable(alerts.条目, true));
+        card.append(el("p", "legend", "排序：强、弱、异动待核，同级按偶然概率从小到大。黄底是本期第一次出现。偶然概率是板块常态下出现这么多新挂牌的概率，越小越反常。"));
+      } else {
+        card.append(el("p", "listing-note", "本期没有达到预警的小区。"));
+      }
+      const fallback = alerts.回落观察 || [];
+      if (fallback.length) {
+        const box = el("details");
+        box.append(el("summary", null, "近期触发、本期未触发（" + fallback.length + "）"));
+        const list = el("ul", "listing-limits");
+        fallback.forEach((item) => list.append(el(
+          "li",
+          null,
+          item.板块 + " " + item.小区 + "：" + item.状态 + "，最后触发 " + item.最后触发日 + "，之后 " + item.未触发次数 + " 次未触发。"
+        )));
+        box.append(list);
+        card.append(box);
+      }
+      if (alerts.规则 && alerts.规则.length) {
+        const rules = el("details");
+        rules.append(el("summary", null, "预警规则（" + (alerts.规则版本 || "") + "）"));
+        const list = el("ul", "listing-limits");
+        alerts.规则.forEach((text) => list.append(el("li", null, text)));
+        rules.append(list);
+        card.append(rules);
+      }
+      root.append(card);
+    }
+
+    function renderReview(alerts) {
+      const items = (alerts && alerts.待核验) || [];
+      const root = document.getElementById("review");
+      const card = el("article", "listing-card");
+      card.append(el("h2", null, "待核验清单（" + items.length + "）"));
+      if (!items.length) {
+        card.append(el("p", "listing-note", "没有需要核验的条目。弱信号先观察，到强、片区联动或集中撤牌再进清单；非老公房画像不进清单。"));
+        root.append(card);
+        return;
+      }
+      const list = el("ol", "review-list");
+      items.forEach((item) => {
+        const li = el("li");
+        li.append(levelBadge(item.级别, item.原因.includes("集中撤牌")));
+        li.append(document.createTextNode(" "));
+        li.append(el("strong", null, item.板块 + " · " + item.小区 + (item.地址推定 ? "（地址推定，先对应到小区名）" : "")));
+        li.append(el("div", "note", "原因：" + item.原因.join("；")));
+        li.append(el("div", "note", "动作：" + item.动作));
+        list.append(li);
+      });
+      card.append(list);
+      root.append(card);
+    }
+
+    function renderAreas(alerts) {
+      const areas = (alerts && alerts.片区) || [];
+      if (!areas.length) return;
+      const card = el("article", "listing-card");
+      card.append(el("h2", null, "片区视图（" + areas.length + "）"));
+      areas.forEach((area) => {
+        const head = el("p");
+        head.append(levelBadge(area.级别));
+        head.append(el("strong", null, " " + area.板块 + " · " + area.片区 + " "));
+        head.append(document.createTextNode(
+          "合计 " + area.近1个月 + " / " + area.前2个月 + "，相对板块 " + (area.相对倍数 ? area.相对倍数 + "×" : "冷启动")
+            + "，偶然概率 " + area.偶然概率 + "。" + area.触发.join("；") + "。"
+        ));
+        card.append(head);
+        const chips = el("div", "chips");
+        area.成员.forEach((member) => chips.append(el(
+          "span",
+          "chip",
+          member.名称 + " " + member.近1个月 + "/" + member.前2个月 + (member.级别 ? " · " + member.级别 : "")
+        )));
+        card.append(chips);
+      });
+      card.append(el("p", "legend", "门牌被遮挡的挂牌按路名只算进片区，不归到任何小区。"));
+      document.getElementById("areas").append(card);
+    }
+
+    function plateRowsTable(rows) {
+      const wrap = el("div", "scroll");
+      const table = el("table", "listing-table alert-table");
+      const head = el("tr");
+      ["级别", "小区", "近1月/前2月", "相对板块", "偶然概率", "画像", "标签", "核验"].forEach((name) => head.append(el("th", null, name)));
+      table.append(head);
+      rows.forEach((row) => {
+        const tr = el("tr");
+        const level = el("td");
+        level.append(levelBadge(row.级别, (row.标签 || []).includes("异动待核")));
+        tr.append(level);
+        tr.append(el("td", "name", row.小区 + (row.键类型 && row.键类型 !== "名称" ? "（地址推定）" : "")));
+        tr.append(el("td", "num", row.近1个月 + " / " + row.前2个月));
+        tr.append(el("td", "ratio", row.相对倍数 ? row.相对倍数 + "×" : "冷启动"));
+        tr.append(el("td", "num", row.偶然概率));
+        tr.append(el("td", null, profileText(row.画像)));
+        const tags = el("td");
+        tags.append(tagList(row));
+        tr.append(tags);
+        tr.append(el("td", null, row.核验 || ""));
+        table.append(tr);
+      });
+      wrap.append(table);
+      return wrap;
+    }
+
+    function renderPlates(alerts, listings) {
+      const plates = (alerts && alerts.板块概览) || [];
+      if (!plates.length) return;
+      const root = document.getElementById("plates");
+      root.append(el("h2", null, "板块概览"));
+      const limitsBySlug = {};
+      ((listings && listings.其他板块) || []).forEach((plate) => { limitsBySlug[plate.slug] = plate.限制 || []; });
+      if (listings && listings.限制) limitsBySlug.caoyang = listings.限制;
+      plates.forEach((plate) => {
+        const box = el("details", "plate");
+        const summary = el("summary");
+        summary.append(document.createTextNode(
+          plate.板块 + " · 查询日 " + plate.查询日 + " · 板块倍数 " + (plate.板块倍数 || "—") + "× · 未归入 "
+        ));
+        const share = parseFloat(plate.未归入占比);
+        summary.append(el("span", share > 40 ? "warn-share" : null, plate.未归入占比 || "未记录"));
+        summary.append(document.createTextNode(" · 预警 " + plate.预警数 + "（强 " + plate.强 + "） · 跨快照 " + plate.跨快照.状态));
+        box.append(summary);
+        box.append(el("p", "listing-note", "格式：" + plate.格式 + "。快照 " + plate.快照数 + " 期。基线 p0 = " + (plate.基线p0 || "—") + "。" + (plate.跨快照.说明 || "")));
+        if (plate.小区 && plate.小区.length) box.append(plateRowsTable(plate.小区));
+        if (plate.其余小区数) box.append(el("p", "note", "其余 " + plate.其余小区数 + " 个小区近 1 个月不到 3 套且没有触发，未列出。"));
+        const limits = limitsBySlug[plate.slug] || [];
+        if (limits.length) {
+          const more = el("details");
+          more.append(el("summary", null, "限制"));
+          const list = el("ul", "listing-limits");
+          limits.forEach((text) => list.append(el("li", null, text)));
+          more.append(list);
+          box.append(more);
+        }
+        root.append(box);
       });
     }
 
@@ -514,17 +826,23 @@
       document.title = data.标题 || "沪拆信号 · 小区";
       const disclaimer = document.getElementById("disclaimer");
       disclaimer.textContent = "";
-      disclaimer.append(el("strong", null, "更新于 " + data.更新日 + "。 "));
+      disclaimer.append(el("strong", null, "成交采集于 " + data.采集日 + "，挂牌查询见下方各板块日期。 "));
       disclaimer.append(el("span", null, data.免责声明 || ""));
+
+      renderFreshness(data);
+      renderAlerts(data.挂牌预警);
+      renderReview(data.挂牌预警);
+      renderAreas(data.挂牌预警);
+      renderPlates(data.挂牌预警, data.挂牌信号);
+
+      renderListings(data.挂牌信号);
+      renderApprovedPlates(data.挂牌信号 && data.挂牌信号.其他板块);
+      renderApprovalReview(data.挂牌信号 && data.挂牌信号.小区核验);
 
       const conclusion = document.getElementById("conclusion");
       conclusion.className = "conclusion";
       conclusion.append(el("h2", null, "结论"));
       (data.结论 || []).forEach((text) => conclusion.append(el("p", null, text)));
-
-      renderListings(data.挂牌信号);
-      renderOtherPlates(data.挂牌信号 && data.挂牌信号.其他板块);
-      renderApprovalReview(data.挂牌信号 && data.挂牌信号.小区核验);
 
       const rules = document.getElementById("rules");
       const box = el("details", "panel");
@@ -542,6 +860,14 @@
         jumps.append(link);
         listRoot.append(renderCard(row));
       });
+      const cards = document.getElementById("cards");
+      cards.querySelector("summary").textContent = "档位卡片（" + (data.小区 || []).length + " 个小区，默认折叠）";
+      const target = decodeURIComponent(location.hash.slice(1));
+      if (target) {
+        const node = document.getElementById(target);
+        if (node && cards.contains(node)) cards.open = true;
+        if (node) node.scrollIntoView();
+      }
 
       const foot = document.getElementById("foot");
       foot.append(el("p", null, data.生成说明 || ""));

@@ -267,6 +267,51 @@ def attach_listings(document: dict, listings: dict) -> dict:
     return document
 
 
+def _tags(row: dict) -> str:
+    bits = list(row.get("标签") or [])
+    bits.extend(f"降级：{reason}" for reason in row.get("降级原因") or [])
+    return "、".join(bits) or "—"
+
+
+def alert_report(alerts: dict | None) -> list[str]:
+    """The 挂牌异动预警 section: the review entry that replaces the old 候选 tables."""
+    if not alerts:
+        return []
+    summary = alerts.get("摘要") or {}
+    lines = [
+        "",
+        "## 挂牌异动预警",
+        "",
+        f"规则版本 {alerts.get('规则版本')}。共 {summary.get('总数', 0)} 条（强 {summary.get('强', 0)}、弱 {summary.get('弱', 0)}、"
+        f"异动待核 {summary.get('异动待核', 0)}），片区 {summary.get('片区', 0)} 个，待核验 {summary.get('待核验', 0)} 条。"
+        "旧热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）只作「原热度」标签。",
+        "",
+    ]
+    rows = alerts.get("条目") or []
+    if rows:
+        lines.append("| 级别 | 板块 | 小区 | 近1个月（去重） | 前2个月（去重） | 相对板块 | 偶然概率 | 画像 | 标签 | 核验 |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for row in rows:
+            name = row["小区"] + ("（地址推定）" if row.get("键类型") != "名称" else "")
+            relative = f"{row['相对倍数']}×" if row.get("相对倍数") else "冷启动"
+            lines.append(
+                f"| {row.get('级别') or '异动待核'} | {row['板块']} | {name} | {row['近1个月']} | {row['前2个月']} | "
+                f"{relative} | {row['偶然概率']} | {row['画像']['判定']} | {_tags(row)} | {row['核验']} |"
+            )
+    else:
+        lines.append("本期没有达到预警的小区。")
+    for area in alerts.get("片区") or []:
+        members = "、".join(f"{item['名称']} {item['近1个月']}/{item['前2个月']}" for item in area["成员"])
+        lines.extend(
+            [
+                "",
+                f"片区 {area['板块']} {area['片区']}（{area['级别']}）：合计 {area['近1个月']} 对 {area['前2个月']}，"
+                f"偶然概率 {area['偶然概率']}。{'；'.join(area['触发'])}。成员：{members}。",
+            ]
+        )
+    return lines
+
+
 def listing_report(document: dict) -> str:
     """Markdown for samples/m2/listing_backtest.md."""
     listings = document.get("挂牌信号") or {}
@@ -295,7 +340,7 @@ def listing_report(document: dict) -> str:
         )
     for plate in listings.get("其他板块") or []:
         board = plate["板块层"]
-        lines.extend(["", f"## {plate['板块']}（查询日 {plate['查询日']}，候选待人工确认）", ""])
+        lines.extend(["", f"## {plate['板块']}（查询日 {plate['查询日']}）", ""])
         lines.append(
             f"板块层：近 1 个月 {board['近1个月']} 条、前 2 个月 {board['前2个月']} 条；"
             f"去重后 {board['去重近1个月']} 对 {board['去重前2个月']}，倍数 {board['去重倍数']}×。"
@@ -305,15 +350,7 @@ def listing_report(document: dict) -> str:
             lines.extend(["", "已核小区：", "", "| 已核小区 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- |"])
             for row in plate["小区"]:
                 lines.append(f"| {row['小区']} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |")
-        if plate["候选"]:
-            lines.extend(["", "| 候选小区 | 键类型 | 近1个月（去重） | 前2个月（去重） | 倍数 |", "| --- | --- | --- | --- | --- |"])
-            for row in plate["候选"]:
-                lines.append(
-                    f"| {row['小区']} | {row.get('键类型', '名称')} | {row['近1个月']} | {row['前2个月']} | {row['倍数']}× |"
-                )
-        else:
-            lines.append("")
-            lines.append("没有达到热度（近 1 个月 ≥ 5 且倍数 ≥ 1.5）的小区。")
+    lines.extend(alert_report(document.get("挂牌预警")))
     review = listings.get("小区核验")
     if review:
         lines.extend(["", f"## 已核小区的公告核验（{review['核验日']}）", ""])
