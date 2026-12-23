@@ -35,6 +35,7 @@ from test_listings_plates import FakeSource, listing_html, policy
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "listings"
+FROZEN_ROOT = ROOT / "tests" / "fixtures" / "listings_frozen"
 CHANGFENG = "0abba635c472ca8c"
 
 
@@ -402,12 +403,23 @@ class CrossSnapshotTests(unittest.TestCase):
 
 class PublishTests(unittest.TestCase):
     def test_old_format_caoyang_file_is_read(self):
-        alerts = build_alert_document(ROOT)
+        alerts = build_alert_document(FROZEN_ROOT)
         caoyang = {plate["slug"]: plate for plate in alerts["板块概览"]}["caoyang"]
         self.assertTrue(caoyang["格式"].startswith("旧"))
         self.assertIsNone(caoyang["未归入占比"])
         self.assertEqual({row["小区"] for row in caoyang["小区"]}, {"曹杨五村", "曹杨九村", "曹杨二村"})
         self.assertTrue(all(row["核验"] == "已核小区" for row in caoyang["小区"]))
+
+    def test_committed_snapshots_mark_only_approved_estates_as_checked(self):
+        approved = json.loads((ROOT / "data" / "listings" / "approved.json").read_text(encoding="utf-8"))["已核小区"]
+        alerts = build_alert_document(ROOT)
+        self.assertTrue(alerts["板块概览"])
+        for plate in alerts["板块概览"]:
+            self.assertTrue(plate["格式"] == "新" or plate["格式"].startswith("旧"), plate["slug"])
+            for row in plate["小区"]:
+                self.assertIn(row["核验"], {"已核小区", "待核"}, f"{plate['slug']} {row['小区']}")
+                if row["小区"] in approved.get(plate["slug"], []):
+                    self.assertEqual(row["核验"], "已核小区", f"{plate['slug']} {row['小区']}")
 
     def test_build_carries_the_alert_page_and_home_banner(self):
         out = Path(tempfile.mkdtemp(prefix="huchai-alerts-"))
