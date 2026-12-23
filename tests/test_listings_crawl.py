@@ -46,6 +46,7 @@ from huchai.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "listings"
+FROZEN_ROOT = ROOT / "tests" / "fixtures" / "listings_frozen"
 
 
 def listing_html(rows, total=None) -> str:
@@ -536,7 +537,8 @@ class CommandTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "CI", None)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shutil.copytree(ROOT / "data", root / "data")
+            shutil.copytree(ROOT / "data" / "prediction", root / "data" / "prediction")
+            shutil.copytree(FROZEN_ROOT / "data" / "listings", root / "data" / "listings")
             shutil.copytree(ROOT / "samples", root / "samples")
             fangdi = root / "fangdi.json"
             fangdi.write_text('{"untouched":true}\n', encoding="utf-8")

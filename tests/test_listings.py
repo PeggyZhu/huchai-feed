@@ -1,7 +1,9 @@
 """挂牌增速 signal: still-listed counts, kept apart from 成交.
 
-The three 曹杨 estates below are locked to the figures in
-data/listings/caoyang-2026-12-04.json. They are listing counts, not sales.
+The three 曹杨 estates below are locked to the figures in the frozen copy of
+caoyang-2026-12-04.json under tests/fixtures/listings_frozen/. They are listing
+counts, not sales. data/listings/ gains a snapshot every crawl, so tests that
+read it check invariants only, never figures.
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ from huchai.listings import (
 from huchai.volume import build_document, dump_text, write_volume_artifacts
 
 ROOT = Path(__file__).resolve().parents[1]
-LISTING_FILE = ROOT / "data" / "listings" / "caoyang-2026-12-04.json"
+FROZEN_ROOT = ROOT / "tests" / "fixtures" / "listings_frozen"
+LISTING_FILE = FROZEN_ROOT / "data" / "listings" / "caoyang-2026-12-04.json"
 
 LOCKED = {
     "曹杨五村": {"近1个月": 18, "前2个月": 19, "倍数": "1.89", "未去重近1个月": 19, "未去重前2个月": 26},
@@ -47,11 +50,28 @@ class RatioTests(unittest.TestCase):
             ratio_of(5, 0)
 
 
+def build_frozen_document() -> dict:
+    """build_document over the real page inputs, but the frozen listing snapshots."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shutil.copytree(ROOT / "samples", root / "samples")
+        shutil.copytree(ROOT / "data" / "prediction", root / "data" / "prediction")
+        shutil.copytree(FROZEN_ROOT / "data" / "listings", root / "data" / "listings")
+        return build_document(root)
+
+
+def newest_listing_files(root: Path) -> dict[str, Path]:
+    newest: dict[str, Path] = {}
+    for path in sorted((root / "data" / "listings").glob("*-????-??-??.json")):
+        newest[path.name[: -len("-YYYY-MM-DD.json")]] = path
+    return newest
+
+
 class ListingFileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.raw = json.loads(LISTING_FILE.read_text(encoding="utf-8"))
-        cls.document = build_document(ROOT)
+        cls.document = build_frozen_document()
 
     def test_only_the_three_approved_estates_are_written(self):
         names = [row["小区"] for row in self.raw["小区"]]
@@ -151,6 +171,59 @@ class ListingFileTests(unittest.TestCase):
             build_listings_document_for(listings)
 
 
+class LiveListingInvariantTests(unittest.TestCase):
+    """The committed data/listings/ snapshots, checked without pinning any figure."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.newest = newest_listing_files(ROOT)
+        cls.raw = json.loads(cls.newest["caoyang"].read_text(encoding="utf-8"))
+        cls.approved = json.loads((ROOT / "data" / "listings" / "approved.json").read_text(encoding="utf-8"))
+        cls.document = build_document(ROOT)
+        cls.signal = cls.document["挂牌信号"]
+
+    def test_signal_comes_from_the_newest_caoyang_snapshot(self):
+        self.assertEqual(self.signal["查询日"], self.raw["查询日"])
+        self.assertEqual([row["小区"] for row in self.signal["小区"]], [row["小区"] for row in self.raw["小区"]])
+        self.assertEqual(self.signal["限制"], self.raw["限制"])
+        self.assertEqual(self.signal["口径"], "挂牌存量")
+        self.assertIn("网上房地产", self.signal["来源"])
+
+    def test_only_approved_caoyang_estates_are_published(self):
+        names = [row["小区"] for row in self.signal["小区"]]
+        self.assertTrue(names)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual(set(names), set(self.approved["已核小区"]["caoyang"]))
+
+    def test_every_ratio_is_recomputed_from_its_counts(self):
+        raw_rows = {row["小区"]: row for row in self.raw["小区"]}
+        for row in self.signal["小区"]:
+            source = raw_rows[row["小区"]]
+            for key in ("近1个月", "前2个月", "未去重近1个月", "未去重前2个月"):
+                self.assertEqual(row[key], source[key], f"{row['小区']} {key}")
+            self.assertEqual(row["倍数"], ratio_text(row["近1个月"], row["前2个月"]), row["小区"])
+            self.assertEqual(Fraction(row["月均前2个月"]), Fraction(row["前2个月"], 2), row["小区"])
+        board = self.signal["板块层"]
+        for key in ("近1个月", "前2个月", "去重近1个月", "去重前2个月"):
+            self.assertEqual(board[key], self.raw["板块层"][key], key)
+        self.assertEqual(board["未去重倍数"], ratio_text(board["近1个月"], board["前2个月"]))
+        self.assertEqual(board["去重倍数"], ratio_text(board["去重近1个月"], board["去重前2个月"]))
+        self.assertLessEqual(board["去重近1个月"], board["近1个月"])
+        self.assertLessEqual(board["去重前2个月"], board["前2个月"])
+
+    def test_caveats_state_the_unassigned_count_of_each_snapshot(self):
+        limits = "".join(self.signal["限制"])
+        for phrase in ("不是成交", "前两个月", "2026-08-26", "没有分小区成交", "fangdi.json"):
+            self.assertIn(phrase, limits)
+        for slug, path in self.newest.items():
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            unassigned = doc.get("未归入")
+            if not unassigned:
+                continue
+            total = unassigned["近1个月"] + unassigned["前2个月"]
+            self.assertIn(f"{total} 条 3 个月窗口内", "".join(doc["限制"]), slug)
+
+
 def build_listings_document_for(payload: dict) -> dict:
     """Fold a payload through the same shape checks, in a temp listings dir."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -191,8 +264,17 @@ class ListingArtifactTests(unittest.TestCase):
             write_volume_artifacts(root)
             self.assertEqual(fangdi.read_text(encoding="utf-8"), "{}\n")
             report = (root / "samples" / "m2" / "listing_backtest.md").read_text(encoding="utf-8")
-            self.assertIn("曹杨二村", report)
-            self.assertIn("3.33×", report)
+            rows = self.document["挂牌信号"]["小区"]
+            self.assertTrue(rows)
+            for row in rows:
+                self.assertIn(f"| {row['小区']} |", report)
+                self.assertIn(f"{row['倍数']}×", report)
+
+    def test_generator_report_carries_the_frozen_figures(self):
+        report = listing_report(build_frozen_document())
+        self.assertIn("查询日 2026-12-04", report)
+        self.assertIn("| 曹杨二村 | 5 | 3 | 1.5 | 3.33× | 8 / 3 |", report)
+        self.assertIn("近 1 个月 174 条、前 2 个月 221 条，倍数 1.57×", report)
 
     def test_build_publishes_the_listing_section(self):
         fangdi = (ROOT / "fangdi.json").read_bytes()
@@ -201,7 +283,8 @@ class ListingArtifactTests(unittest.TestCase):
         build_site(ROOT, out)
         self.assertEqual((ROOT / "fangdi.json").read_bytes(), fangdi)
         data = json.loads((out / "tiers" / "data.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(data["挂牌信号"]["小区"]), 3)
+        self.assertTrue(data["挂牌信号"]["小区"])
+        self.assertEqual(data["挂牌信号"]["小区"], self.document["挂牌信号"]["小区"])
         html = (out / "tiers" / "index.html").read_text(encoding="utf-8")
         self.assertIn("挂牌增速", html)
         self.assertIn('id="listings"', html)
@@ -209,12 +292,32 @@ class ListingArtifactTests(unittest.TestCase):
     def test_other_plates_load_as_candidates_only_and_leave_approved_alone(self):
         data = json.loads((ROOT / "site" / "tiers" / "data.json").read_text(encoding="utf-8"))
         signal = data["挂牌信号"]
+        plates = {item["slug"]: item for item in signal["其他板块"]}
+        newest = newest_listing_files(ROOT)
+        self.assertEqual(set(plates), set(newest) - {"caoyang"})
+        approved_file = json.loads((ROOT / "data" / "listings" / "approved.json").read_text(encoding="utf-8"))
+        approved_caoyang = {row["小区"] for row in signal["小区"]}
+        for slug, plate in plates.items():
+            self.assertEqual(plate["查询日"], newest[slug].stem[-len("YYYY-MM-DD"):], slug)
+            candidates = {row["小区"] for row in plate["候选"]}
+            own_approved = {row["小区"] for row in plate["小区"]}
+            self.assertFalse(approved_caoyang & candidates, slug)
+            self.assertFalse(own_approved & candidates, slug)
+            self.assertLessEqual(own_approved, set(approved_file["已核小区"].get(slug, [])), slug)
+            for row in plate["候选"]:
+                self.assertIn(row["键类型"], {"名称", "路弄", "路号"}, f"{slug} {row['小区']}")
+                self.assertEqual(row["状态"], "待人工确认", f"{slug} {row['小区']}")
+                self.assertEqual(row["倍数"], ratio_text(row["近1个月"], row["前2个月"]), f"{slug} {row['小区']}")
+
+    def test_frozen_other_plates_keep_their_candidates_and_key_types(self):
+        signal = build_listings_document(FROZEN_ROOT)
         self.assertEqual(len(signal["小区"]), 3)
         plates = {item["slug"]: item for item in signal["其他板块"]}
         self.assertEqual(set(plates), {"changshou", "changzheng", "guangxin"})
         self.assertEqual([row["小区"] for row in plates["changzheng"]["候选"]], ["建德花园", "金沙江路2299弄"])
         self.assertEqual([row["键类型"] for row in plates["changzheng"]["候选"]], ["名称", "路弄"])
         self.assertEqual(plates["changshou"]["候选"], [])
+        self.assertEqual([row["小区"] for row in plates["guangxin"]["小区"]], ["宜川一村", "宜川三村", "宜川四村"])
         approved = {row["小区"] for row in signal["小区"]}
         for plate in plates.values():
             self.assertFalse(approved & {row["小区"] for row in plate["候选"]})
