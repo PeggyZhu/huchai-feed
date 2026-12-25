@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 from huchai.client import UrllibTransport
 from huchai.merge import merge_observation
 from huchai.parse import parse_observation
-from huchai.snapshot import assert_preserves, dump, load_json, publish_latest, validate_snapshot
+from huchai.series import rebuild_latest
+from huchai.snapshot import assert_preserves, dump, publish_latest, validate_snapshot
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -24,8 +25,7 @@ def run_crawl(
     transport=None,
 ) -> int:
     root = root.resolve()
-    latest_path = root / "fangdi.json"
-    current = load_json(latest_path)
+    current = rebuild_latest(root)
     validate_snapshot(current)
     today = now or dt.datetime.now(SHANGHAI).date()
 

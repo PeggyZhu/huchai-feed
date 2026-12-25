@@ -15,6 +15,7 @@ from huchai.crawl import run_crawl
 from huchai.errors import SourceBlocked, SourceError
 from huchai.ingest import run_import
 from huchai.notices.run import run_notices
+from huchai.series import run_rebuild
 from huchai.volume import write_volume_artifacts
 
 
@@ -68,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     incoming.add_argument("--month", help="完整月 YYYY-MM。和 --deals 一起用，写入 sourced 完整月，不加 partial")
     incoming.add_argument("--yoy", type=float, help="完整月同比（百分比数字，例如 15.5），可省略")
     incoming.add_argument("--note", help="完整月注记，写口径和来源；和 --month 一起用")
+
+    rebuild = sub.add_parser("rebuild", help="从 snapshots/*.json 重新生成 fangdi.json（逐日取最新快照），不访问源站")
+    rebuild.add_argument("--root", type=Path, default=Path("."))
+    rebuild.add_argument("--check", action="store_true", help="只检查 fangdi.json 是否与重建结果一致，不一致退出 1")
+    rebuild.add_argument("--dry-run", action="store_true", help="打印重建结果，不写文件")
 
     build = sub.add_parser("build", help="生成 dist/ 静态站点")
     build.add_argument("--root", type=Path, default=Path("."))
@@ -183,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
                 yoy=args.yoy,
                 note=args.note,
             )
+        if args.command == "rebuild":
+            return run_rebuild(args.root, check=args.check, dry_run=args.dry_run)
         if args.command == "build":
             print(build_site(args.root, args.out))
             return 0
