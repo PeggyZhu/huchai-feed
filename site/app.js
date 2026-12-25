@@ -70,7 +70,7 @@ function renderSummary(snapshot) {
   const latestDay = dailies[dailies.length - 1];
   const cards = [
     ["数据截至", snapshot.asOf || "—", "快照日 " + snapshot.updated],
-    ["月内累计", fmtMtd(mtd), mtdSub(mtd)],
+    ["月内累计", fmtMtd(mtd), mtdSub(mtd, missingKeys(snapshot).length)],
     ["最近完整月", complete ? complete.key : "—", complete ? fmtDeals(complete.deals) + " · 同比 " + fmtYoy(complete.yoy) : "还没有标成完整月"],
     ["最近收录单日", latestDay ? latestDay.key : "—", latestDay ? fmtDeals(latestDay.deals) : "—"],
   ];
@@ -95,11 +95,14 @@ function renderSummary(snapshot) {
   host.append(el("p", "note", "来源注记：" + (snapshot.source || "网上房地产")));
 }
 
-function mtdSub(mtd) {
+function mtdSub(mtd, missingDaily) {
   const bits = ["截至 " + (mtd.through || "—")];
   if (mtd.partial) bits.push("未完");
-  const missing = mtd.missingDays || [];
-  if (mtd.complete === false && missing.length) bits.push("缺 " + missing.length + " 天");
+  if (missingDaily) bits.push("单日缺失 " + missingDaily + " 天");
+  else {
+    const missing = mtd.missingDays || [];
+    if (mtd.complete === false && missing.length) bits.push("缺 " + missing.length + " 天");
+  }
   return bits.join(" · ");
 }
 
