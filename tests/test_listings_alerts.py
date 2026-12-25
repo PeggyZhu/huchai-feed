@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "listings"
 FROZEN_ROOT = ROOT / "tests" / "fixtures" / "listings_frozen"
 CHANGFENG = "0abba635c472ca8c"
+WANLI = "bd50662b596ab9da"  # 万里: no approved 小区, so the fixture replay can write it
 
 
 def listing(address, area="50", floors="6", layout="二室一厅", orientation="南"):
@@ -446,14 +447,14 @@ class PublishTests(unittest.TestCase):
                 root,
                 fixture_1m=FIXTURES / "one_month.tsv",
                 fixture_3m=FIXTURES / "three_months.tsv",
-                plates=CHANGFENG,
+                plates=WANLI,
                 now=__import__("datetime").date(2026, 12, 20),
                 log=logs.append,
             )
             self.assertEqual(code, 0)
             data = json.loads((root / "site" / "tiers" / "data.json").read_text(encoding="utf-8"))
             slugs = {plate["slug"] for plate in data["挂牌预警"]["板块概览"]}
-            self.assertIn("changfeng", slugs)
+            self.assertIn("wanli", slugs)
             self.assertTrue(any(line.startswith("本期挂牌预警") for line in logs))
 
 

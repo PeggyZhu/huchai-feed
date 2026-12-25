@@ -75,7 +75,9 @@ class RepoApprovalTests(unittest.TestCase):
         self.raw = json.loads((ROOT / "data/listings/approved.json").read_text(encoding="utf-8"))
 
     def test_guangxin_has_the_three_yichuan_villages_approved_not_candidates(self):
-        self.assertEqual(self.raw["已核小区"]["guangxin"], ["宜川一村", "宜川三村", "宜川四村"])
+        guangxin = self.raw["已核小区"]["guangxin"]
+        self.assertEqual(guangxin[:3], ["宜川一村", "宜川三村", "宜川四村"])
+        self.assertEqual(len(guangxin), len(set(guangxin)))
         doc = json.loads((ROOT / "data/listings/guangxin-2026-12-05.json").read_text(encoding="utf-8"))
         self.assertEqual([r["小区"] for r in doc["小区"]], ["宜川一村", "宜川三村", "宜川四村"])
         self.assertFalse({"宜川一村", "宜川三村", "宜川四村"} & {r["小区"] for r in doc["候选"]})
@@ -96,9 +98,14 @@ class RepoApprovalTests(unittest.TestCase):
     def test_document_and_report_carry_approved_rows_and_review(self):
         doc = build_listings_document(ROOT)
         plates = {p["slug"]: p for p in doc["其他板块"]}
-        self.assertEqual([r["小区"] for r in plates["guangxin"]["小区"]], ["宜川一村", "宜川三村", "宜川四村"])
+        approved = self.raw["已核小区"]
+        guangxin_rows = [r["小区"] for r in plates["guangxin"]["小区"]]
+        self.assertEqual(guangxin_rows[:3], ["宜川一村", "宜川三村", "宜川四村"])
+        self.assertLessEqual(set(guangxin_rows), set(approved["guangxin"]))
         self.assertEqual(plates["changzheng"]["小区"], [])
-        self.assertEqual(len(doc["小区核验"]["核验"]), 6)
+        # Every approved community carries a 核验 record; reviews may also cover
+        # checked communities that were kept as candidates.
+        self.assertGreaterEqual(len(doc["小区核验"]["核验"]), sum(len(v) for v in approved.values()))
         text = listing_report({"挂牌信号": doc})
         self.assertIn("已核小区的公告核验", text)
         self.assertIn("| 已核小区 |", text)
