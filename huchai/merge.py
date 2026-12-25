@@ -174,8 +174,10 @@ def _daily_row(observation: Observation, *, origin: str, note: str | None) -> di
         "deals": observation.deals,
         "sourced": True,
         "origin": origin,
-        "note": note or DAILY_NOTE,
+        "note": observation.note or note or DAILY_NOTE,
     }
+    if observation.source_url:
+        row["sourceUrl"] = observation.source_url
     if observation.area is not None:
         row["area"] = round(observation.area, 2)
     if observation.amount_yuan is not None:

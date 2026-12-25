@@ -23,6 +23,8 @@ class Observation:
     deals: int
     area: float | None = None
     amount_yuan: float | None = None
+    note: str | None = None
+    source_url: str | None = None
 
 
 def is_challenge(status: int, body: str) -> bool:
@@ -81,6 +83,17 @@ def parse_observation(payload: object, *, today: dt.date) -> Observation:
     if trade_date > today or trade_date.year < 2000:
         raise ValueError(f"observation date {trade_date.isoformat()} is outside the usable range")
     return Observation(trade_date.isoformat(), deals, area, amount)
+
+
+def payload_has_explicit_date(payload: object) -> bool:
+    """True when the sell payload itself names the trade date."""
+
+    try:
+        document = _unwrap(payload)
+    except ValueError:
+        return False
+    raw_date = _first(document, DATE_KEYS)
+    return raw_date is not None and raw_date != ""
 
 
 def _unwrap(payload: object) -> dict:

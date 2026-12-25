@@ -11,6 +11,7 @@ from pathlib import Path
 
 from huchai.build_site import build_site
 from huchai.cdp import CdpError
+from huchai.corrections import run_correct
 from huchai.crawl import run_crawl
 from huchai.errors import SourceBlocked, SourceError
 from huchai.ingest import run_import
@@ -27,7 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     crawl.add_argument("--root", type=Path, default=Path("."))
     crawl.add_argument("--dry-run", action="store_true", help="请求并打印结果，不写文件")
     crawl.add_argument("--fixture", type=Path, help="用本地 JSON 代替网络请求")
-    crawl.add_argument("--now", help="抓取日，上海日期 YYYY-MM-DD；默认是今天")
+    crawl.add_argument(
+        "--now",
+        help="抓取时刻，上海日期 YYYY-MM-DD 或 YYYY-MM-DDTHH:MM；默认是现在。只给日期时不按 06:00 拒绝",
+    )
     crawl.add_argument(
         "--browser",
         action="store_true",
@@ -68,7 +72,35 @@ def main(argv: list[str] | None = None) -> int:
     incoming.add_argument("--file", type=Path, help="JSON：单日、数组，或带 daily/days/observations 的快照")
     incoming.add_argument("--month", help="完整月 YYYY-MM。和 --deals 一起用，写入 sourced 完整月，不加 partial")
     incoming.add_argument("--yoy", type=float, help="完整月同比（百分比数字，例如 15.5），可省略")
-    incoming.add_argument("--note", help="完整月注记，写口径和来源；和 --month 一起用")
+    incoming.add_argument("--note", help="注记：完整月必填；单日媒体回补时写口径和来源")
+    incoming.add_argument("--source-url", dest="source_url", help="单日来源链接。和 --note 一起用")
+    incoming.add_argument(
+        "--origin",
+        choices=("manual", "sourced"),
+        help="单日 origin。媒体回补用 sourced；默认在带注记或来源链接时为 sourced，否则为 manual",
+    )
+
+    correct = sub.add_parser(
+        "correct",
+        help="写入一条有来源的单日更正。重建时覆盖快照里的旧值，不手改 fangdi.json",
+    )
+    correct.add_argument("--root", type=Path, default=Path("."))
+    correct.add_argument("--dry-run", action="store_true", help="打印将写入的结果，不写文件")
+    correct.add_argument("--date", required=True, help="要更正的成交日 YYYY-MM-DD")
+    correct.add_argument("--deals", type=int, required=True, help="更正后的套数")
+    correct.add_argument("--note", required=True, help="注记，写明错因和来源")
+    correct.add_argument("--source-url", dest="source_url", required=True, help="来源链接")
+    correct.add_argument(
+        "--move-fields-to",
+        dest="move_fields_to",
+        help="把旧行的面积、金额改记到这一天（错日抓取时用）",
+    )
+    correct.add_argument(
+        "--replaces-deals",
+        dest="replaces_deals",
+        type=int,
+        help="旧行套数。用来从历史快照找回面积和金额",
+    )
 
     rebuild = sub.add_parser("rebuild", help="从 snapshots/*.json 重新生成 fangdi.json（逐日取最新快照），不访问源站")
     rebuild.add_argument("--root", type=Path, default=Path("."))
@@ -155,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "crawl":
-            today = dt.date.fromisoformat(args.now) if args.now else None
+            today = _parse_now(args.now)
             transport = None
             if args.browser:
                 from huchai.browser import DEFAULT_PROFILE, BrowserTransport
@@ -188,6 +220,19 @@ def main(argv: list[str] | None = None) -> int:
                 month=args.month,
                 yoy=args.yoy,
                 note=args.note,
+                source_url=args.source_url,
+                origin=args.origin,
+            )
+        if args.command == "correct":
+            return run_correct(
+                args.root,
+                trade_date=args.date,
+                deals=args.deals,
+                note=args.note,
+                source_url=args.source_url,
+                move_fields_to=args.move_fields_to,
+                replaces_deals=args.replaces_deals,
+                dry_run=args.dry_run,
             )
         if args.command == "rebuild":
             return run_rebuild(args.root, check=args.check, dry_run=args.dry_run)
@@ -252,6 +297,16 @@ def main(argv: list[str] | None = None) -> int:
     except (SourceError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
+
+def _parse_now(value: str | None) -> dt.date | dt.datetime | None:
+    if not value:
+        return None
+    text = value.strip().replace(" ", "T")
+    if "T" in text:
+        parsed = dt.datetime.fromisoformat(text)
+        return parsed
+    return dt.date.fromisoformat(text)
 
 
 def _preview(root: Path, port: int) -> int:

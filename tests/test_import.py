@@ -143,6 +143,30 @@ class ImportTests(unittest.TestCase):
                 self.assertEqual(main(argv), 1)
                 self.assertEqual(self._bytes(root), before)
 
+    def test_sourced_file_keeps_the_media_note_and_url(self):
+        root = self.copy_repo()
+        payload = root / "media.json"
+        payload.write_text(
+            json.dumps(
+                [
+                    {
+                        "deals": 657,
+                        "date": "2026-11-14",
+                        "note": "今日房产/搜狐引网上房地产，含商办、车位",
+                        "sourceUrl": "https://www.sohu.com/a/1119535914_353578",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        code = main(["import", "--root", str(root), "--file", str(payload), "--now", "2026-11-15"])
+        self.assertEqual(code, 0)
+        day = next(row for row in load_json(root / "fangdi.json")["daily"] if row["key"] == "2026-11-14")
+        self.assertEqual(day["deals"], 657)
+        self.assertEqual(day["origin"], "sourced")
+        self.assertEqual(day["note"], "今日房产/搜狐引网上房地产，含商办、车位")
+        self.assertEqual(day["sourceUrl"], "https://www.sohu.com/a/1119535914_353578")
+
     def test_dry_run_writes_nothing(self):
         root = self.copy_repo()
         before = self._bytes(root)

@@ -101,9 +101,15 @@ python3 -m huchai import --deals 697 --date 2026-11-13 --area 54928.77
 python3 -m huchai import --file day.json
 python3 -m huchai import --deals 697 --date 2026-11-13 --dry-run
 python3 -m huchai import --month 2026-11 --deals 26499 --yoy 15.5 --note "含商业全月。媒体引网上房地产……"
+python3 -m huchai import --file data/netsign/backfill-2026-12.json
+python3 -m huchai correct --date 2026-12-21 --deals 647 --source-url URL --note "……" --move-fields-to 2026-12-20 --replaces-deals 920
 ```
 
 `day.json` 可以是单日对象、对象数组，或带 `daily` / `days` / `observations` 数组的快照。快照里用每天的 `key` 和 `deals`。成交日必须写在文件里，命令不会把缺日期的记录当成昨天。`--dry-run` 只打印，不写文件。
+
+媒体回补的单日在 JSON 里写 `note` 和 `sourceUrl`。有这两项时 origin 记为 `sourced`，注记按文件原文保存，例如「今日房产/搜狐引网上房地产，含商办、车位」。没有注记的录入仍是 `manual`。
+
+抓错日期、又不能改旧快照字节时，用 `huchai correct` 写入 `data/netsign/corrections.json`。重建 `fangdi.json` 时这条更正覆盖同一天的快照值，所以再跑 `rebuild` 也不会把错日数字带回来。`--move-fields-to` 把旧行上的面积、金额改记到真正的成交日。
 
 `--month YYYY-MM` 用来录入**已公布的完整月**（`sourced`，有同比和注记，不加 `partial`），例如 2026-09 的 23581、2026-10 的 24653。必须同时给 `--deals` 和 `--note`（写明口径和来源），不能和 `--date` / `--area` / `--file` 混用。这条路径不会补单日，也不会用月合计去填缺日。完整月写入后，若 `asOf` 仍落在该月，月内累计会改成该月全月套数，并去掉 `partial`。已经标成完整月的数字不能用不同套数覆盖。
 
@@ -119,9 +125,9 @@ python3 -m huchai rebuild --check    # 只检查，不一致退出 1（CI 会跑
 python3 -m huchai rebuild --dry-run  # 只打印
 ```
 
-重建规则：单日按日期取并集，同一天以 `updated` 最新的快照为准；完整月不会被未完月覆盖；`mtd`、当月未完月和 `dailyCoverage` 都按下面「一份快照里」的规则重算。旧快照字节不动。
+重建规则：单日按日期取并集，同一天以 `updated` 最新的快照为准；然后应用 `data/netsign/corrections.json` 里的有来源更正（更正覆盖同一天的快照值）；完整月不会被未完月覆盖；`mtd`、当月未完月和 `dailyCoverage` 都按下面「一份快照里」的规则重算。旧快照字节不动。
 
-同一天的数字填错了，可以再导一次正确的套数。已经带 `origin`（`manual` 或 `fangdi`）的那一天会被改掉。没有 `origin` 的人工收录（现在这几条历史单日）不能改。
+同一天的数字填错了，可以再导一次正确的套数。已经带 `origin`（`manual`、`fangdi` 或 `sourced`）的那一天会被改掉。没有 `origin` 的人工收录（现在这几条历史单日）不能改。若旧快照必须保持原字节，用上面的 `huchai correct`。
 
 ### 在能正常打开源站的电脑上抓取
 
@@ -132,6 +138,8 @@ python3 -m huchai crawl
 ```
 
 有变化再提交 `fangdi.json` 和 `snapshots/` 并推送。GitHub 上的定时任务用的是同一条命令；那边现在会被 412 拦住，失败是预期结果。
+
+接口通常不给成交日，程序就把套数记成「昨天」。网上房地产大约每天 06:00（北京时间）才换成新的昨日数字。若在这之前抓取，读到的仍是前天的套数，却会被记到昨天。所以实时抓取在上海时间 06:00 前、且返回里没有成交日时，会拒绝写入。返回里若带了日期，按那个日期记。`--now YYYY-MM-DD` 只表示日历日，测试里不按钟点拒绝；要复现凌晨抓取，写成 `--now 2026-12-22T01:25`。
 
 ## 数据来源
 
@@ -145,7 +153,7 @@ python3 -m huchai crawl
 
 这个接口只公布「昨日」一天，不提供可回补的历史序列。每周跑一次，就只可能多出抓取日前一天的那一个数。
 
-**能不能查过去某天？** 不能。2026-12 按仓库里的抓取代码和公开的采集说明核对过（没有为此访问源站）：这个接口用空的 POST 请求体调用，返回里只有一组昨日数字（`sellcount`、`sellarea` 等），代码和公开的采集说明里都没有日期参数。频道页也只展示昨日。网上房地产的二手房房源查询（`huchai listings` 用的那个）查的是挂牌，不是逐日网签套数。所以漏抓的那几天，正常的 `crawl --browser` 补不回来。要补，只能由维护者从引用网上房地产的公开报道里读到当天套数，再用 `huchai import --deals N --date YYYY-MM-DD` 录入。GitHub 上有第三方每日存档（例如 ahbencat/shanghai_fangdi_data），可以拿来核对，但不是官方来源，不自动导入。查不到就保留「缺失」，不要插值。
+**能不能查过去某天？** 不能。2026-12 按仓库里的抓取代码和公开的采集说明核对过（没有为此访问源站）：这个接口用空的 POST 请求体调用，返回里只有一组昨日数字（`sellcount`、`sellarea` 等），代码和公开的采集说明里都没有日期参数。频道页也只展示昨日。网上房地产的二手房房源查询（`huchai listings` 用的那个）查的是挂牌，不是逐日网签套数。所以漏抓的那几天，正常的 `crawl --browser` 补不回来。要补，只能由维护者从引用网上房地产的公开报道里读到当天套数，再用 `huchai import` 录入，并写上 `note` 和 `sourceUrl`。GitHub 上有第三方每日存档（例如 ahbencat/shanghai_fangdi_data），可以拿来核对，但不是官方来源，不自动导入。查不到就保留「缺失」，不要插值。
 
 ## 仓库里有什么
 
@@ -157,6 +165,7 @@ python3 -m huchai crawl
 | `site/` | 静态页的源文件 |
 | `site/tiers/` | 小区信号页。`data.json` 由 `python3 -m huchai volume` 生成 |
 | `data/listings/` | 普陀各板块挂牌。每个板块每个查询日一份 JSON，由本机 `huchai listings --browser` 写入或手工录入。已核小区进挂牌信号；挂牌异动预警读每个板块的全部历次文件。逐套房源不在这里，只在本机 `~/.huchai/listings-rows/` |
+| `data/netsign/` | 网签回补用的媒体录入稿，以及 `corrections.json` 里有来源的单日更正。重建时更正覆盖快照里的错日数字 |
 | `huchai/` | 爬虫、录入、合并、信号和站点构建。只用 Python 标准库 |
 
 一份快照里：
