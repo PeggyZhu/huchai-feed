@@ -41,4 +41,7 @@ def live_copy(test: unittest.TestCase) -> Path:
     test.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
     shutil.copy(ROOT / "fangdi.json", root / "fangdi.json")
     shutil.copytree(ROOT / "snapshots", root / "snapshots")
+    corrections = ROOT / "data" / "netsign"
+    if corrections.is_dir():
+        shutil.copytree(corrections, root / "data" / "netsign")
     return root

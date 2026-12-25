@@ -13,6 +13,7 @@ import copy
 import datetime as dt
 from pathlib import Path
 
+from huchai.corrections import apply_corrections, load_corrections
 from huchai.snapshot import (
     assert_covers_history,
     atomic_write,
@@ -234,7 +235,14 @@ def load_sources(root: Path) -> list[dict]:
 
 
 def rebuild_latest(root: Path) -> dict:
-    return union_document(load_sources(root))
+    sources = load_sources(root)
+    merged = union_document(sources)
+    corrections = load_corrections(root)
+    if not corrections:
+        return merged
+    corrected = apply_corrections(merged, corrections, sources=sources)
+    refresh_derived(corrected, collect_anchors(sources))
+    return corrected
 
 
 def run_rebuild(root: Path, *, check: bool = False, dry_run: bool = False) -> int:

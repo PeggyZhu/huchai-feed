@@ -8,9 +8,9 @@ from pathlib import Path
 
 SNAP_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 REQUIRED = ("updated", "asOf", "source", "mtd", "monthly", "daily")
-# Rows the crawler or the import command wrote may be corrected later.
-# Hand-curated rows have no origin and stay frozen.
-REVISABLE_ORIGINS = frozenset({"fangdi", "manual"})
+# Rows the crawler, the import command, or a sourced media backfill wrote
+# may be corrected later. Hand-curated rows have no origin and stay frozen.
+REVISABLE_ORIGINS = frozenset({"fangdi", "manual", "sourced"})
 
 
 def dump(document: dict) -> str:
