@@ -113,6 +113,16 @@ def assert_preserves(previous: dict, merged: dict) -> None:
             raise ValueError(f"refusing to overwrite complete month {key}")
 
 
+def assert_covers_history(root: Path, merged: dict) -> None:
+    """Refuse a document that lacks a daily row some archived snapshot holds."""
+
+    held = {row["key"] for row in merged["daily"]}
+    for path in history_paths(root):
+        for row in load_json(path).get("daily") or []:
+            if row["key"] not in held:
+                raise ValueError(f"refusing to drop daily {row['key']} held in snapshots/{path.name}")
+
+
 def publish_latest(root: Path, merged: dict) -> None:
     """Write the new snapshot, then the latest alias, then the index.
 
@@ -120,6 +130,7 @@ def publish_latest(root: Path, merged: dict) -> None:
     the snapshot file is written leaves fangdi.json on the previous good copy.
     """
 
+    assert_covers_history(root, merged)
     updated = merged["updated"]
     destination = root / "snapshots" / f"{updated}.json"
     if destination.exists():

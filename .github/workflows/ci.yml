@@ -11,6 +11,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
+      - name: fangdi.json matches the snapshots
+        run: python3 -m huchai rebuild --check
       - name: Dry-run writes nothing
         run: |
           set -euo pipefail

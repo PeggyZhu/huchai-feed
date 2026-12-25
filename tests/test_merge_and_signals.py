@@ -89,15 +89,28 @@ class MergeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             merge_observation(current, Observation("2026-11-01", 999), updated="2026-11-14")
 
-    def test_sparse_day_does_not_wipe_a_hand_cumulative(self):
+    def test_next_day_adds_to_a_hand_cumulative_instead_of_wiping_it(self):
         current = load_json(ROOT / "snapshots" / "2026-10-26.json")
         merged, changed = merge_observation(current, Observation("2026-10-21", 780), updated="2026-10-27")
         self.assertTrue(changed)
         self.assertEqual(merged["asOf"], "2026-10-21")
-        self.assertEqual(merged["mtd"]["deals"], 14174)
-        self.assertEqual(merged["mtd"]["through"], "2026-10-20")
+        self.assertEqual(merged["mtd"]["deals"], 14174 + 780)
+        self.assertEqual(merged["mtd"]["through"], "2026-10-21")
+        self.assertTrue(merged["mtd"]["complete"])
+        self.assertEqual(merged["mtd"]["basis"], "official+daily")
+        self.assertEqual(merged["mtd"]["anchor"]["deals"], 14174)
+        self.assertEqual(merged["mtd"]["anchor"]["through"], "2026-10-20")
         october = next(row for row in merged["monthly"] if row["key"] == "2026-10")
-        self.assertEqual(october["deals"], 14174)
+        self.assertEqual(october["deals"], 14174 + 780)
+        self.assertTrue(october["partial"])
+
+    def test_day_after_a_gap_keeps_the_hand_cumulative_as_confirmed(self):
+        current = load_json(ROOT / "snapshots" / "2026-10-26.json")
+        merged, _changed = merge_observation(current, Observation("2026-10-23", 700), updated="2026-10-24")
+        self.assertEqual(merged["mtd"]["deals"], 14174 + 700)
+        self.assertFalse(merged["mtd"]["complete"])
+        self.assertEqual(merged["mtd"]["missingDays"], ["2026-10-21", "2026-10-22"])
+        self.assertEqual(merged["mtd"]["confirmed"], {"deals": 14174, "through": "2026-10-20"})
         september = next(row for row in merged["monthly"] if row["key"] == "2026-09")
         self.assertEqual(september["deals"], 23581)
 

@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 
 from huchai.merge import merge_month, merge_observation
 from huchai.parse import COUNT_KEYS, DATE_KEYS, parse_observation
-from huchai.snapshot import assert_preserves, dump, load_json, publish_latest, validate_snapshot
+from huchai.series import rebuild_latest
+from huchai.snapshot import assert_preserves, dump, publish_latest, validate_snapshot
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 IMPORT_NOTE = "含商业、车位。由维护者录入的网上房地产二手房网签，不是本次自动抓取。"
@@ -61,7 +62,7 @@ def run_import(
         area=area,
         file=file,
     )
-    current = load_json(root / "fangdi.json")
+    current = rebuild_latest(root)
     validate_snapshot(current)
 
     merged = current
@@ -115,7 +116,7 @@ def _run_month_import(
         raise ValueError("导入完整月时必须同时给出 --deals")
     if not note or not note.strip():
         raise ValueError("导入完整月时必须同时给出 --note，写明口径和来源")
-    current = load_json(root / "fangdi.json")
+    current = rebuild_latest(root)
     validate_snapshot(current)
     print(f"import month {month} deals={deals} yoy={yoy if yoy is not None else '—'}")
     merged, changed = merge_month(

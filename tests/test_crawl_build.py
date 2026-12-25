@@ -8,7 +8,8 @@ from huchai.build_site import build_site
 from huchai.cli import main
 from huchai.crawl import run_crawl
 from huchai.errors import SourceBlocked
-from huchai.snapshot import history_paths, index_document, load_history, load_json
+from huchai.series import rebuild_latest
+from huchai.snapshot import dump, history_paths, index_document, load_history, load_json
 from tests.corpus import ROOT, frozen_baseline
 
 FIXTURE = ROOT / "tests" / "fixtures" / "sell_ok.json"
@@ -92,7 +93,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn('src="app.js"', html)
         self.assertNotIn('src="/', html)
         self.assertNotIn('href="/', html)
-        self.assertEqual((out / "fangdi.json").read_bytes(), (ROOT / "fangdi.json").read_bytes())
+        self.assertEqual((out / "fangdi.json").read_text(encoding="utf-8"), dump(rebuild_latest(ROOT)))
         self.assertEqual(
             (out / "snapshots" / "2026-10-18.json").read_bytes(),
             (ROOT / "snapshots" / "2026-10-18.json").read_bytes(),

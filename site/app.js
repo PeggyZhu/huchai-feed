@@ -23,6 +23,27 @@ function fmtArea(value) {
   return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value);
 }
 
+function fmtMtd(mtd) {
+  if (mtd.deals === null || mtd.deals === undefined) return "无累计";
+  return (mtd.complete === false ? "≥ " : "") + fmtDeals(mtd.deals);
+}
+
+function missingKeys(snapshot) {
+  const coverage = snapshot.dailyCoverage || {};
+  return (coverage.missing || []).map((item) => item.key);
+}
+
+// Held rows plus a placeholder for every day dailyCoverage lists as missing,
+// so the gap is drawn instead of silently skipped.
+function dailySeries(snapshot) {
+  const rows = (snapshot.daily || []).map((row) => Object.assign({ missing: false }, row));
+  ((snapshot.dailyCoverage || {}).missing || []).forEach((item) => {
+    rows.push({ key: item.key, deals: null, missing: true, note: item.note || "缺失" });
+  });
+  rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return rows;
+}
+
 async function loadJson(path) {
   const response = await fetch(new URL(path, document.baseURI));
   if (!response.ok) throw new Error(path + " 返回 " + response.status);
@@ -49,7 +70,7 @@ function renderSummary(snapshot) {
   const latestDay = dailies[dailies.length - 1];
   const cards = [
     ["数据截至", snapshot.asOf || "—", "快照日 " + snapshot.updated],
-    ["月内累计", fmtDeals(mtd.deals), "截至 " + (mtd.through || "—") + (mtd.partial ? " · 未完" : "")],
+    ["月内累计", fmtMtd(mtd), mtdSub(mtd, missingKeys(snapshot).length)],
     ["最近完整月", complete ? complete.key : "—", complete ? fmtDeals(complete.deals) + " · 同比 " + fmtYoy(complete.yoy) : "还没有标成完整月"],
     ["最近收录单日", latestDay ? latestDay.key : "—", latestDay ? fmtDeals(latestDay.deals) : "—"],
   ];
@@ -61,7 +82,28 @@ function renderSummary(snapshot) {
   });
   host.append(grid);
   if (mtd.note) host.append(el("p", "note", mtd.note));
+  const missing = missingKeys(snapshot);
+  if (missing.length) {
+    const coverage = snapshot.dailyCoverage;
+    host.append(el(
+      "p",
+      "note gap-note",
+      coverage.from + " 至 " + coverage.through + " 缺失 " + missing.length + " 天单日网签：" +
+        missing.join("、") + "。没有任何快照收录这些天，页面不插值，也不估算。"
+    ));
+  }
   host.append(el("p", "note", "来源注记：" + (snapshot.source || "网上房地产")));
+}
+
+function mtdSub(mtd, missingDaily) {
+  const bits = ["截至 " + (mtd.through || "—")];
+  if (mtd.partial) bits.push("未完");
+  if (missingDaily) bits.push("缺 " + missingDaily + " 天");
+  else {
+    const missing = mtd.missingDays || [];
+    if (mtd.complete === false && missing.length) bits.push("缺 " + missing.length + " 天");
+  }
+  return bits.join(" · ");
 }
 
 function renderSignals(signals) {
@@ -105,22 +147,23 @@ function renderCharts(snapshot) {
     value: row.deals,
     partial: Boolean(row.partial),
   }))));
-  host.append(chartPanel("已收录单日（套）", (snapshot.daily || []).map((row) => ({
+  host.append(chartPanel("已收录单日（套，灰框为缺失）", dailySeries(snapshot).map((row) => ({
     label: row.key.slice(5),
     value: row.deals,
     partial: false,
+    missing: row.missing,
   }))));
 }
 
 function chartPanel(title, rows) {
   const panel = el("div", "panel");
   panel.append(el("h3", null, title));
-  const usable = rows.filter((row) => typeof row.value === "number");
+  const usable = rows.filter((row) => typeof row.value === "number" || row.missing);
   if (!usable.length) {
     panel.append(el("p", "note", "这一栏还没有可画的数字。"));
     return panel;
   }
-  const max = Math.max(1, ...usable.map((row) => row.value));
+  const max = Math.max(1, ...usable.filter((row) => !row.missing).map((row) => row.value));
   const barW = 36;
   const gap = 28;
   const height = 180;
@@ -133,6 +176,10 @@ function chartPanel(title, rows) {
   svg.setAttribute("width", String(width));
   svg.setAttribute("height", String(height));
   usable.forEach((row, index) => {
+    if (row.missing) {
+      svg.append(missingBar(gap + index * (barW + gap), barW, row.label));
+      return;
+    }
     const barHeight = Math.max(2, Math.round((row.value / max) * 110));
     const x = gap + index * (barW + gap);
     const y = 128 - barHeight;
@@ -164,11 +211,40 @@ function chartPanel(title, rows) {
   return panel;
 }
 
+function missingBar(x, barW, labelText) {
+  const group = document.createElementNS(SVG, "g");
+  group.setAttribute("class", "missing-bar");
+  const rect = document.createElementNS(SVG, "rect");
+  rect.setAttribute("x", String(x));
+  rect.setAttribute("y", "18");
+  rect.setAttribute("width", String(barW));
+  rect.setAttribute("height", "110");
+  rect.setAttribute("rx", "4");
+  rect.setAttribute("fill", "none");
+  rect.setAttribute("stroke", "#a8a29e");
+  rect.setAttribute("stroke-dasharray", "4 3");
+  group.append(rect);
+  const text = document.createElementNS(SVG, "text");
+  text.setAttribute("x", String(x + barW / 2));
+  text.setAttribute("y", "78");
+  text.setAttribute("text-anchor", "middle");
+  text.textContent = "缺失";
+  group.append(text);
+  const label = document.createElementNS(SVG, "text");
+  label.setAttribute("class", "bar-label");
+  label.setAttribute("x", String(x + barW / 2));
+  label.setAttribute("y", "156");
+  label.setAttribute("text-anchor", "middle");
+  label.textContent = labelText;
+  group.append(label);
+  return group;
+}
+
 function renderTables(snapshot) {
   const host = document.getElementById("tables");
   host.replaceChildren();
   host.append(monthTable(snapshot.monthly || []));
-  host.append(dailyTable(snapshot.daily || []));
+  host.append(dailyTable(dailySeries(snapshot)));
 }
 
 function monthTable(rows) {
@@ -184,8 +260,9 @@ function monthTable(rows) {
     const tr = document.createElement("tr");
     const month = el("td", null, row.key);
     if (row.partial) month.append(el("span", "badge", "未完月"));
+    if (row.complete === false) month.append(el("span", "badge missing", "有缺日"));
     tr.append(month);
-    tr.append(el("td", "num", fmtDeals(row.deals)));
+    tr.append(el("td", "num", (row.complete === false ? "≥ " : "") + fmtDeals(row.deals)));
     tr.append(el("td", "num", fmtYoy(row.yoy)));
     tr.append(el("td", null, row.note || ""));
     table.append(tr);
@@ -205,6 +282,15 @@ function dailyTable(rows) {
   table.append(head);
   rows.forEach((row) => {
     const tr = document.createElement("tr");
+    if (row.missing) {
+      tr.className = "missing-row";
+      tr.append(el("td", null, row.key));
+      tr.append(el("td", "num", "缺失"));
+      tr.append(el("td", "num", "—"));
+      tr.append(el("td", null, row.note || ""));
+      table.append(tr);
+      return;
+    }
     tr.append(el("td", null, row.key));
     tr.append(el("td", "num", fmtDeals(row.deals)));
     tr.append(el("td", "num", fmtArea(row.area)));
