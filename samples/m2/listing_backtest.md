@@ -173,6 +173,10 @@
 
 已公告移除：无
 
+降温观察：曹杨五村（caoyang）、曹杨九村（caoyang）、曹杨二村（caoyang）、宜川一村（guangxin）、宜川三村（guangxin）、宜川四村（guangxin）、延长小区（guangxin）、南泉苑（guangxin）、真光九街坊（zhenru）、白丽路701弄（taopu）、安居古浪新苑（taopu）、长风二村长风馨苑（changfeng）
+
+自动移除：无
+
 ## 限制
 
 - 这是查询日仍挂着的挂牌存量，不是成交。已经卖掉或撤牌的广告看不到，前两个月因此偏低，增速会被放大。

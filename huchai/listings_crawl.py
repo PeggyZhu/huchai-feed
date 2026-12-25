@@ -2157,12 +2157,8 @@ def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
 def _write_plate_document(root: Path, plate: Plate, document: dict, *, dry_run: bool, log) -> bool:
     rendered = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
     log(format_summary(document))
-    approved = approved_names(root, slug=plate.slug)
-    if approved and not document.get("小区"):
-        raise ValueError(
-            f"{plate.name}没有可写入的已核小区（前 2 个月为 0，或这次没数到）。"
-            "候选在上面的摘要里。不写文件，以免页面丢掉已有的小区信号。"
-        )
+    # A missing approved row (前 2 个月为 0, or the 小区 was not counted) is
+    # neutral for later 预警复核. Still write the plate file so the crawl is saved.
     if dry_run:
         log(rendered)
         return False
@@ -2487,8 +2483,10 @@ def run_listings(
 
 def _regenerate_site_data(root: Path, log) -> None:
     """Any written plate file refreshes site/tiers/data.json and the reports."""
+    from huchai.listings_prune import apply_review
     from huchai.volume import write_volume_artifacts
 
+    apply_review(root, dry_run=False, log=log)
     data_path, report_path = write_volume_artifacts(root)
     log(str(data_path))
     log(str(report_path))
