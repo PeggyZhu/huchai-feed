@@ -15,6 +15,7 @@ from pathlib import Path
 
 from huchai.listings import attach_listings, build_listings_document, listing_report
 from huchai.listings_alerts import build_alert_document
+from huchai.listings_prune import prune_summary_block
 from huchai.notices.score import EXCLUDED_KINDS, INSIDE
 
 
@@ -649,6 +650,7 @@ def build_document(root: Path) -> dict:
     }
     document = attach_listings(document, build_listings_document(root))
     document["挂牌预警"] = build_alert_document(root)
+    document["已核小区复核"] = prune_summary_block(root)
     return document
 
 

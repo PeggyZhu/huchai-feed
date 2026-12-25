@@ -131,6 +131,13 @@ def main(argv: list[str] | None = None) -> int:
         help="逐套存档目录（只存本机，不能在仓库里）。--browser 默认 ~/.huchai/listings-rows；回放只在给出时存档",
     )
 
+    prune = sub.add_parser(
+        "listings-prune",
+        help="按已保存的挂牌预警走势复核已核小区：降温观察、预警消退自动移除。不访问源站",
+    )
+    prune.add_argument("--root", type=Path, default=Path("."))
+    prune.add_argument("--dry-run", action="store_true", help="只打印复核结果，不写 approved.json，也不重生成小区页")
+
     browser = sub.add_parser(
         "browser-login",
         help="打开本机 Chrome，过一次验证并把会话留在 profile 里；只在本地用",
@@ -210,6 +217,15 @@ def main(argv: list[str] | None = None) -> int:
                 page_interval=args.page_interval,
                 rows_dir=args.rows_dir,
             )
+        if args.command == "listings-prune":
+            from huchai.listings_prune import apply_review
+
+            plan = apply_review(args.root, dry_run=args.dry_run)
+            if not args.dry_run and plan.get("写入"):
+                data_path, report_path = write_volume_artifacts(args.root)
+                print(data_path)
+                print(report_path)
+            return 0
         if args.command == "browser-login":
             from huchai.browser import DEFAULT_PROFILE, login
 

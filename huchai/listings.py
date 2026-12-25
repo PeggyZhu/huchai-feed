@@ -199,6 +199,11 @@ def load_approval_review(root: Path) -> dict | None:
         "已核小区": approved,
         "核验": reviews,
         "已公告移除": removed,
+        "加入日": raw.get("加入日") or {},
+        "加入日说明": raw.get("加入日说明") or "",
+        "预警移除规则": list(raw.get("预警移除规则") or []),
+        "降温观察": list(raw.get("降温观察") or []),
+        "自动移除": list(raw.get("自动移除") or []),
     }
 
 
@@ -366,6 +371,19 @@ def listing_report(document: dict) -> str:
             )
         removed = review.get("已公告移除") or []
         lines.extend(["", "已公告移除：" + ("、".join(f"{x['小区']}（{x['公告日']}）" for x in removed) if removed else "无")])
+        observe = review.get("降温观察") or []
+        lines.extend(["", "降温观察：" + ("、".join(f"{x['小区']}（{x['板块']}）" for x in observe) if observe else "无")])
+        auto_removed = review.get("自动移除") or []
+        if auto_removed:
+            lines.extend(["", "自动移除："])
+            for item in auto_removed:
+                seq = "，".join(item.get("级别序列") or [])
+                lines.append(
+                    f"- {item.get('小区')}（{item.get('板块')}）移除日 {item.get('移除日')}，"
+                    f"原因 {item.get('原因') or '预警消退'}。级别序列：{seq or '—'}"
+                )
+        else:
+            lines.extend(["", "自动移除：无"])
     if listings.get("限制"):
         lines.extend(["", "## 限制", ""])
         for text in listings["限制"]:

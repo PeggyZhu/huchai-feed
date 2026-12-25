@@ -233,6 +233,7 @@
     <section id="areas"></section>
     <section id="plates"></section>
     <section id="listings"></section>
+    <section id="approved-review"></section>
     <section id="conclusion"></section>
     <section id="rules"></section>
     <details class="cards" id="cards">
@@ -327,7 +328,7 @@
       return wrap;
     }
 
-    function listingTable(rows) {
+    function listingTable(rows, cooling, slug) {
       const wrap = el("div", "scroll");
       const table = el("table", "listing-table");
       const head = el("tr");
@@ -336,7 +337,11 @@
       table.append(head);
       rows.forEach((row) => {
         const tr = el("tr");
-        tr.append(el("td", null, row.小区));
+        const name = el("td", null, row.小区);
+        if (cooling && cooling.has((slug || "caoyang") + "\t" + row.小区)) {
+          name.append(el("span", "tag", "降温观察"));
+        }
+        tr.append(name);
         tr.append(el("td", "num", String(row.近1个月)));
         tr.append(el("td", "num", String(row.前2个月)));
         tr.append(el("td", "ratio", String(row.倍数) + "×"));
@@ -347,7 +352,7 @@
       return wrap;
     }
 
-    function renderListings(listings) {
+    function renderListings(listings, cooling) {
       const root = document.getElementById("listings");
       if (!listings || !listings.小区 || !listings.小区.length) return;
       const card = el("article", "listing-card");
@@ -358,7 +363,7 @@
       card.append(lede);
       card.append(el("p", "listing-note", listings.说明 || ""));
 
-      card.append(listingTable(listings.小区));
+      card.append(listingTable(listings.小区, cooling, "caoyang"));
 
       const board = listings.板块层 || {};
       if (board.近1个月 != null) {
@@ -404,7 +409,7 @@
       document.getElementById("listings").append(card);
     }
 
-    function renderApprovedPlates(plates) {
+    function renderApprovedPlates(plates, cooling) {
       const withApproved = (plates || []).filter((plate) => plate.小区 && plate.小区.length);
       withApproved.forEach((plate) => {
         const card = el("article", "listing-card");
@@ -416,7 +421,7 @@
           "截至 " + plate.查询日 + " 的挂牌存量。板块层去重后 " + board.去重近1个月 + " 对 " + board.去重前2个月
             + "（倍数 " + board.去重倍数 + "×）。已核小区由人工确认；新冒头的小区看上面的「本期预警」。"
         ));
-        card.append(listingTable(plate.小区));
+        card.append(listingTable(plate.小区, cooling, plate.slug));
         document.getElementById("listings").append(card);
       });
     }
@@ -489,7 +494,20 @@
       return "+" + (row.新挂 == null ? "—" : row.新挂) + " / −" + (row.撤牌 == null ? "—" : row.撤牌);
     }
 
-    function alertTable(rows, withPlate) {
+    function observeKey(item) {
+      return (item.板块 || item.slug || "") + "\t" + (item.小区 || "");
+    }
+
+    function observeSet(review) {
+      const keys = new Set();
+      ((review && review.降温观察) || []).forEach((item) => {
+        keys.add(observeKey(item));
+        keys.add((item.slug || "") + "\t" + (item.小区 || ""));
+      });
+      return keys;
+    }
+
+    function alertTable(rows, withPlate, cooling) {
       const wrap = el("div", "scroll");
       const table = el("table", "listing-table alert-table");
       const head = el("tr");
@@ -524,7 +542,11 @@
         const tags = el("td", "tags");
         tags.append(tagList(row));
         tr.append(tags);
-        tr.append(el("td", null, row.核验 || ""));
+        const check = el("td", null, row.核验 || "");
+        if (row.降温观察 || (cooling && (cooling.has(observeKey(row)) || cooling.has((row.slug || "") + "\t" + row.小区)))) {
+          check.append(el("span", "tag", "降温观察"));
+        }
+        tr.append(check);
         table.append(tr);
       });
       wrap.append(table);
@@ -556,7 +578,7 @@
       card.append(line);
       card.append(el("p", "listing-note", alerts.说明 || ""));
       if (alerts.条目 && alerts.条目.length) {
-        card.append(alertTable(alerts.条目, true));
+        card.append(alertTable(alerts.条目, true, alerts._cooling));
         card.append(el("p", "legend", "排序：强、弱、异动待核，同级按偶然概率从小到大。黄底是本期第一次出现。偶然概率是板块常态下出现这么多新挂牌的概率，越小越反常。"));
       } else {
         card.append(el("p", "listing-note", "本期没有达到预警的小区。"));
@@ -732,6 +754,63 @@
       document.getElementById("listings").append(card);
     }
 
+    function renderApprovedTrend(review, approval) {
+      const root = document.getElementById("approved-review");
+      if (!root) return;
+      const observe = (review && review.降温观察) || (approval && approval.降温观察) || [];
+      const autoRemoved = (review && review.自动移除) || (approval && approval.自动移除) || [];
+      const card = el("article", "listing-card");
+      card.append(el("h2", null, "已核小区预警复核"));
+      card.append(el("p", "listing-note",
+        "按各板块历次挂牌预警走势复核已核小区。弱或没有预警标为降温观察，仍留在已核小区。"
+        + "连续消退达到规则后自动移除，原因记预警消退。有正式征收或旧改公告的不自动移除。"));
+      if (review && review.规则 && review.规则.length) {
+        const rules = el("details");
+        rules.append(el("summary", null, "预警消退规则"));
+        const list = el("ul", "listing-limits");
+        review.规则.forEach((text) => list.append(el("li", null, text)));
+        rules.append(list);
+        card.append(rules);
+      }
+      card.append(el("h2", null, "降温观察（" + observe.length + "）"));
+      if (!observe.length) {
+        card.append(el("p", "listing-note", "当前没有降温观察中的已核小区。"));
+      } else {
+        const table = el("table", "listing-table");
+        const head = el("tr");
+        ["板块", "小区", "查询日", "最近级别", "加入日", "宽限期"].forEach((text) => head.append(el("th", null, text)));
+        table.append(head);
+        observe.forEach((item) => {
+          const tr = el("tr");
+          [item.板块, item.小区, item.查询日 || "—", item.级别 || "无", item.加入日 || "—", item.宽限期 ? "是" : "否"]
+            .forEach((text) => tr.append(el("td", null, String(text))));
+          table.append(tr);
+        });
+        const scroll = el("div", "scroll");
+        scroll.append(table);
+        card.append(scroll);
+      }
+      card.append(el("h2", null, "自动移除（" + autoRemoved.length + "）"));
+      if (!autoRemoved.length) {
+        card.append(el("p", "listing-note", "还没有因预警消退自动移除的小区。"));
+      } else {
+        const table = el("table", "listing-table");
+        const head = el("tr");
+        ["小区", "板块", "移除日", "原因", "级别序列"].forEach((text) => head.append(el("th", null, text)));
+        table.append(head);
+        autoRemoved.forEach((item) => {
+          const tr = el("tr");
+          [item.小区, item.板块, item.移除日 || "—", item.原因 || "预警消退", (item.级别序列 || []).join("，") || "—"]
+            .forEach((text) => tr.append(el("td", null, String(text))));
+          table.append(tr);
+        });
+        const scroll = el("div", "scroll");
+        scroll.append(table);
+        card.append(scroll);
+      }
+      root.append(card);
+    }
+
     function renderListingInline(row) {
       const signal = row.挂牌信号;
       if (!signal) return null;
@@ -836,15 +915,18 @@
       disclaimer.append(el("strong", null, "成交采集于 " + data.采集日 + "，挂牌查询见下方各板块日期。 "));
       disclaimer.append(el("span", null, data.免责声明 || ""));
 
+      const cooling = observeSet(data.已核小区复核);
+      if (data.挂牌预警) data.挂牌预警._cooling = cooling;
       renderFreshness(data);
       renderAlerts(data.挂牌预警);
       renderReview(data.挂牌预警);
       renderAreas(data.挂牌预警);
       renderPlates(data.挂牌预警, data.挂牌信号);
 
-      renderListings(data.挂牌信号);
-      renderApprovedPlates(data.挂牌信号 && data.挂牌信号.其他板块);
+      renderListings(data.挂牌信号, cooling);
+      renderApprovedPlates(data.挂牌信号 && data.挂牌信号.其他板块, cooling);
       renderApprovalReview(data.挂牌信号 && data.挂牌信号.小区核验);
+      renderApprovedTrend(data.已核小区复核, data.挂牌信号 && data.挂牌信号.小区核验);
 
       const conclusion = document.getElementById("conclusion");
       conclusion.className = "conclusion";
