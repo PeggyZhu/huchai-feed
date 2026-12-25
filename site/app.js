@@ -98,7 +98,7 @@ function renderSummary(snapshot) {
 function mtdSub(mtd, missingDaily) {
   const bits = ["截至 " + (mtd.through || "—")];
   if (mtd.partial) bits.push("未完");
-  if (missingDaily) bits.push("单日缺失 " + missingDaily + " 天");
+  if (missingDaily) bits.push("缺 " + missingDaily + " 天");
   else {
     const missing = mtd.missingDays || [];
     if (mtd.complete === false && missing.length) bits.push("缺 " + missing.length + " 天");
