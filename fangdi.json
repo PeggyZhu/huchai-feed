@@ -1,6 +1,6 @@
 {
-  "updated": "2026-12-23",
-  "asOf": "2026-12-22",
+  "updated": "2026-12-25",
+  "asOf": "2026-12-24",
   "source": "网上房地产（fangdi.com.cn 二手房昨日网签，含商业、车位）",
   "mtd": {
     "deals": 12787,
@@ -81,6 +81,15 @@
       "note": "含商业、车位。网上房地产二手房昨日网签。",
       "area": 42563.8,
       "amountYuan": 1438592684.05
+    },
+    {
+      "key": "2026-12-24",
+      "deals": 635,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 52413.94,
+      "amountYuan": 1948957376.2
     }
   ],
   "writer": "huchai-feed",
