@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import io
 import json
+import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from huchai.build_site import build_site
-from huchai.listings_crawl import ListingRow, crawl_plates, resolve_plates
+from huchai.cli import main
+from huchai.listings_crawl import SHANGHAI, ListingRow, crawl_plates, resolve_plates
 from huchai.listings_prune import apply_review, crawl_incomplete, review_approved
 from test_listings_plates import FakeSource, listing_html, policy
 
@@ -318,6 +324,130 @@ class PruneRuleTests(unittest.TestCase):
         apply_review(root, dry_run=True, log=lambda _msg: None)
         after = (root / "data" / "listings" / "approved.json").read_text(encoding="utf-8")
         self.assertEqual(before, after)
+
+
+class DailyTrialTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "repo"
+        self.rows = Path(tmp.name) / "rows"
+        self.cp = Path(tmp.name) / "checkpoints"
+        self.directory = self.root / "data" / "listings"
+        self.directory.mkdir(parents=True)
+        self.approved = self.directory / "approved.json"
+        self.approved.write_text(json.dumps(approval_for("caoyang", ["曹杨五村"], "2026-01-01")), encoding="utf-8")
+        self.before = self.approved.read_bytes()
+        shutil.copytree(ROOT / "data" / "prediction", self.root / "data" / "prediction")
+        shutil.copytree(ROOT / "samples", self.root / "samples")
+        self.args = ["listings", "--root", str(self.root), "--now", "2026-01-02"]
+        one = [("曹杨五村1号", "一室", "南", "6", "41")]
+        three = one + [("曹杨五村2号", "一室", "南", "6", "42")]
+        self.source = FakeSource({
+            (slug, label, 1): (200, listing_html(rows, total=len(rows)))
+            for slug in ("guangxin", "zhenru", "caoyang")
+            for label, rows in (("1个月", one), ("3个月", three))
+        })
+
+    def trial(self, *extra):
+        self.source.events.clear()
+        stdout = io.StringIO()
+        with (
+            mock.patch("huchai.listings_crawl.ChromeListingSource", return_value=self.source) as maker,
+            mock.patch("huchai.listings_crawl.WaitPolicy", return_value=policy()),
+            mock.patch("huchai.listings_crawl.refuse_in_ci"),
+            mock.patch("huchai.listings_crawl.require_visible_desktop"),
+            mock.patch("huchai.listings_prune.apply_review", wraps=apply_review) as review,
+            redirect_stdout(stdout),
+        ):
+            code = main(self.args + [
+                "--browser", "--daily-trial", "--rows-dir", str(self.rows), "--checkpoint-dir", str(self.cp), *extra,
+            ])
+        review.assert_not_called()
+        self.assertEqual(self.approved.read_bytes(), self.before)
+        self.log = stdout.getvalue()
+        self.started = maker.called
+        return code
+
+    def test_trial_skips_complete_pairs_even_with_no_resume(self):
+        self.assertEqual(self.trial(), 0)
+        self.assertEqual([e[1] for e in self.source.events], ["guangxin"] * 2 + ["zhenru"] * 2 + ["caoyang"] * 2)
+        self.assertIn("光新板块 JSON 已写入并校验", self.log)
+        self.assertIn("光新板块 逐套 TSV 已写入并校验", self.log)
+        self.assertTrue((self.root / "site" / "tiers" / "data.json").is_file())
+        self.assertEqual(review_approved(self.root)["小区"][0]["级别序列"], [])
+        self.assertEqual(list(self.cp.glob("*.json")), [])
+        good = self.directory / "guangxin-2026-01-02.json"
+        before = good.read_bytes()
+        self.assertTrue(json.loads(before)["daily_trial"])
+        self.assertEqual(self.trial("--no-resume"), 0)
+        self.assertFalse(self.started)
+
+        # A truncated TSV with an intact header must not count as a success.
+        bad = self.rows / "zhenru-2026-01-02.tsv"
+        bad.write_bytes(bad.read_bytes().splitlines(keepends=True)[0])
+        self.assertEqual(self.trial("--no-resume"), 0)
+        self.assertEqual([e[1] for e in self.source.events], ["zhenru", "zhenru"])
+        self.assertEqual(good.read_bytes(), before)
+        self.assertEqual(len(bad.read_bytes().splitlines()), 3)
+
+        (self.directory / "zhenru-2026-01-02.json").write_text("null", encoding="utf-8")
+        self.assertEqual(self.trial(), 0)
+        self.assertEqual([e[1] for e in self.source.events], ["zhenru", "zhenru"])
+
+    def test_only_failed_plate_is_retried_after_a_prefix_error(self):
+        wrong = listing_html([("另一小区1号", "一室", "南", "6", "41")], total=1)
+        with mock.patch.dict(self.source.payloads, {("zhenru", "1个月", 1): (200, wrong)}):
+            self.assertEqual(self.trial(), 1)
+        self.assertFalse((self.directory / "zhenru-2026-01-02.json").exists())
+        self.assertEqual(len(list(self.cp.glob("*.json"))), 2)
+        self.assertEqual(self.trial("--no-resume"), 0)
+        self.assertEqual([e[1] for e in self.source.events], ["zhenru", "zhenru"])
+        self.assertEqual(list(self.cp.glob("*.json")), [])
+
+    def test_missing_tsv_fails_and_keeps_completion_time_on_retry(self):
+        args = ("--plates", "614bbaf257063723")
+        with mock.patch("huchai.listings_crawl.write_row_archive"):
+            self.assertEqual(self.trial(*args), 1)
+        self.assertIn("逐套 TSV 写入或校验失败", self.log)
+        self.assertIn("JSON 1/1，逐套 TSV 0/1", self.log)
+        checkpoints = list(self.cp.glob("*.json"))
+        self.assertEqual(len(checkpoints), 2)
+        saved = dt.datetime.now(SHANGHAI).replace(microsecond=0) - dt.timedelta(hours=1)
+        for path in checkpoints:
+            cp = json.loads(path.read_bytes())
+            stamp = saved if cp["time_label"] == "3个月" else saved - dt.timedelta(minutes=5)
+            cp["saved_at"] = cp["started_at"] = stamp.isoformat()
+            path.write_text(json.dumps(cp), encoding="utf-8")
+        self.assertEqual(self.trial(*args), 0)
+        self.assertEqual(self.source.events, [])
+        self.assertEqual(list(self.cp.glob("*.json")), [])
+        doc = json.loads((self.directory / "caoyang-2026-01-02.json").read_bytes())
+        self.assertEqual(doc["查询日"], "2026-01-02")
+        self.assertEqual(doc["crawled_at"], saved.isoformat())
+        self.assertTrue((self.rows / "caoyang-2026-01-02.tsv").is_file())
+
+    def test_json_must_land_before_tsv_and_checkpoint_cleanup(self):
+        with mock.patch.object(Path, "replace"):
+            self.assertEqual(self.trial("--plates", "614bbaf257063723"), 1)
+        self.assertIn("JSON 写入或校验失败", self.log)
+        self.assertFalse(self.rows.exists())
+        self.assertEqual(len(list(self.cp.glob("*.json"))), 2)
+
+    def test_fixture_no_prune_is_per_run_and_weekly_default_still_reviews(self):
+        fixtures = ROOT / "tests" / "fixtures" / "listings"
+        args = self.args + [
+            "--fixture-1m", str(fixtures / "one_month.tsv"), "--fixture-3m", str(fixtures / "three_months.tsv"),
+        ]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args + ["--daily-trial", "--plates", "614bbaf257063723"]), 0)
+            self.assertEqual(self.approved.read_bytes(), self.before)
+            self.assertEqual(review_approved(self.root)["小区"][0]["级别序列"], [])
+            self.assertEqual(main(args + ["--no-prune"]), 0)
+            self.assertEqual(self.approved.read_bytes(), self.before)
+            self.assertEqual(len(review_approved(self.root)["小区"][0]["级别序列"]), 1)
+            self.assertEqual(main(args), 0)
+        self.assertIn("预警移除规则", json.loads(self.approved.read_bytes()))
 
 
 class ChangfengWriteTests(unittest.TestCase):

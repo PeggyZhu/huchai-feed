@@ -26,6 +26,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -43,13 +44,16 @@ from huchai.browser import (
 )
 from huchai.cdp import CdpConnection, CdpError, CdpTimeout, page_websocket
 from huchai.errors import SourceBlocked, SourceError
-from huchai.listings import ratio_of, ratio_text
+from huchai.listings import LISTINGS_DIR, ratio_of, ratio_text
 from huchai.listings_alerts import (
     DEFAULT_ROWS_DIR,
     alert_summary_line,
+    archive_path,
+    archive_records,
     attach_history,
     enrich_document,
     guard_rows_dir,
+    read_row_archive,
     write_row_archive,
 )
 
@@ -228,9 +232,11 @@ class QueryShape:
         raise ValueError(f"挂牌时间只接受 1个月 或 3个月，收到 {label!r}")
 
 
-def resolve_plates(spec: str) -> list[Plate]:
+def resolve_plates(spec: str | None = None, *, daily_trial: bool = False) -> list[Plate]:
     text = (spec or "").strip()
     if not text:
+        if daily_trial:
+            return [plate for plate in PUTUO_PLATES if plate.slug in {"guangxin", "zhenru", "caoyang"}]
         text = REGION_CAOYANG_PLATE
     if text == "all":
         return list(PUTUO_PLATES)
@@ -2141,9 +2147,11 @@ def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
     documents = []
     for path in files:
         try:
-            documents.append(json.loads(path.read_text(encoding="utf-8")))
-        except json.JSONDecodeError:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
             continue
+        if isinstance(doc, dict):
+            documents.append(doc)
     if not documents:
         return fallback
     documents.sort(key=lambda item: item.get("查询日") or "")
@@ -2154,6 +2162,35 @@ def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
     return tuple(names) if names else fallback
 
 
+def _plate_path(root: Path, plate: Plate, query_date: str) -> Path:
+    return root / LISTINGS_DIR / f"{plate.slug}-{query_date}.json"
+
+
+def _already_complete(root: Path, plate: Plate, query_date: str, rows_dir: Path | None, log) -> bool:
+    """Check the final files independently of the short-lived page checkpoints."""
+    from huchai.listings_prune import crawl_incomplete
+
+    path = _plate_path(root, plate, query_date)
+    if not path.is_file():
+        return False
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if crawl_incomplete(doc) or doc["查询日"] != query_date or doc.get("板块") != f"普陀区 {plate.name}":
+            raise ValueError("JSON 不完整或板块、查询日不符")
+        if rows_dir is not None:
+            records = read_row_archive(archive_path(rows_dir, plate.slug, query_date))
+            counts = Counter(row["窗口"] for row in records)
+            expected = Counter({key: doc["板块层"].get(key) for key in ("近1个月", "前2个月")})
+            if not counts["前2个月"] or counts != expected:
+                raise ValueError("TSV 窗口行数与 JSON 不符")
+    except (OSError, ValueError) as exc:
+        log(f"{plate.name} {query_date} 产出不完整，补抓（{exc}）。")
+        return False
+    files = "JSON 和逐套 TSV" if rows_dir is not None else "JSON"
+    log(f"{plate.name} {query_date} {files} 已校验，跳过。")
+    return True
+
+
 def _write_plate_document(root: Path, plate: Plate, document: dict, *, dry_run: bool, log) -> bool:
     rendered = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
     log(format_summary(document))
@@ -2162,11 +2199,17 @@ def _write_plate_document(root: Path, plate: Plate, document: dict, *, dry_run: 
     if dry_run:
         log(rendered)
         return False
-    directory = Path(root) / "data" / "listings"
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{plate.slug}-{document['查询日']}.json"
-    path.write_text(rendered, encoding="utf-8")
-    log(str(path))
+    path = _plate_path(root, plate, document["查询日"])
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(rendered, encoding="utf-8")
+        tmp.replace(path)
+        if path.read_text(encoding="utf-8") != rendered:
+            raise ValueError("回读内容不一致")
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"JSON 写入或校验失败，未写逐套 TSV（{path}）：{exc}") from exc
+    log(f"{plate.name} JSON 已写入并校验：{path}")
     return True
 
 
@@ -2207,7 +2250,7 @@ def check_window_span(plate: Plate, cp_1m: Checkpoint | None, cp_3m: Checkpoint 
     raise WindowsOutOfSync(
         f"1个月 和 3个月 不是同一段时间抓的：{timing}，前后跨 {hours:.1f} 小时，超过 {limit:g} 小时。"
         "这期间挂牌会新增或下架，两个窗口对不上，不做前缀校验，也不写文件。"
-        f"需要两个窗口一起重抓：确认后用 --no-resume --plates {plate.id or 'district'} 重跑这个板块。"
+        f"需要两个窗口一起重抓：保留原查询日和运行模式，用 --no-resume --plates {plate.id or 'district'} 重跑这个板块。"
     )
 
 
@@ -2221,9 +2264,12 @@ def _write_with_history(
     rows_dir: Path | None,
     *,
     dry_run: bool,
+    daily_trial: bool,
     log,
-) -> bool:
-    """Write the plate file; with a local rows_dir also compare with and save the per-listing archive."""
+) -> tuple[bool, bool]:
+    """Return whether JSON was written and whether the requested archive succeeded."""
+    if daily_trial:
+        document["daily_trial"] = True
     last_rows, prev_rows = split_by_prefix(one_month, three_month)
     if rows_dir is not None:
         attach_history(document, rows_dir, plate.slug, query_date, last_rows, prev_rows, log=log)
@@ -2231,12 +2277,16 @@ def _write_with_history(
             log(f"{plate.name}：本机没有更早的逐套存档，只用单次快照的规则。")
     wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
     if wrote and rows_dir is not None:
+        path = archive_path(rows_dir, plate.slug, query_date)
         try:
-            path = write_row_archive(rows_dir, plate.slug, query_date, last_rows, prev_rows)
-            log(f"逐套存档（只在本机）：{path}")
-        except OSError as exc:
-            log(f"逐套存档没有写成（{exc}），板块文件已经写好，下次跨快照比较会缺这一期。")
-    return wrote
+            write_row_archive(rows_dir, plate.slug, query_date, last_rows, prev_rows)
+            if read_row_archive(path) != archive_records(last_rows, prev_rows):
+                raise ValueError("回读内容不一致")
+            log(f"{plate.name} 逐套 TSV 已写入并校验（只在本机）：{path}")
+        except (OSError, ValueError) as exc:
+            log(f"{plate.name} 逐套 TSV 写入或校验失败（{path}：{exc}），JSON 已写入，逐套存档不完整。")
+            return wrote, False
+    return wrote, True
 
 
 def crawl_plates(
@@ -2247,6 +2297,7 @@ def crawl_plates(
     policy: WaitPolicy,
     query_date: str,
     dry_run: bool = False,
+    daily_trial: bool = False,
     checkpoint_dir: Path | None = None,
     no_resume: bool = False,
     page_interval: float = PAGE_INTERVAL,
@@ -2259,7 +2310,7 @@ def crawl_plates(
     each written plate also gets a local per-listing archive there.
     """
     failed = False
-    wrote_any = False
+    written = archived = 0
     checkpoints: dict[tuple[str, str], Checkpoint] = {}
     if checkpoint_dir is not None:
         Path(checkpoint_dir).mkdir(parents=True, exist_ok=True)
@@ -2307,6 +2358,11 @@ def crawl_plates(
                 checkpoint=cp_3m,
             )
             check_window_span(plate, cp_1m, cp_3m)
+            # Replaying two complete checkpoints must retain the original fetch time.
+            finished = max(
+                (cp.saved_at for cp in (cp_1m, cp_3m) if cp and cp.saved_at),
+                default=dt.datetime.now(SHANGHAI),
+            )
             try:
                 document = build_signal(
                     one_month,
@@ -2321,12 +2377,19 @@ def crawl_plates(
                 if timing is None:
                     raise
                 raise PrefixError(f"{exc}（{timing}）") from exc
-            wrote = _write_with_history(
-                root, plate, document, one_month, three_month, query_date, rows_dir, dry_run=dry_run, log=log
+            document["crawled_at"] = finished.astimezone(SHANGHAI).isoformat(timespec="seconds")
+            log(f"{plate.name} 查询日 {query_date}，抓取完成 {document['crawled_at']}")
+            wrote, archive_ok = _write_with_history(
+                root, plate, document, one_month, three_month, query_date, rows_dir,
+                dry_run=dry_run, daily_trial=daily_trial, log=log,
             )
             if wrote:
-                wrote_any = True
-            if wrote and not dry_run:
+                written += 1
+                if rows_dir is not None and archive_ok:
+                    archived += 1
+            if daily_trial and not archive_ok:
+                failed = True
+            elif wrote:
                 if cp_1m is not None:
                     cp_1m.discard()
                 if cp_3m is not None:
@@ -2349,11 +2412,16 @@ def crawl_plates(
 
     if dry_run:
         log("dry-run: no files written")
+    else:
+        summary = f"本次写入校验：JSON {written}/{len(plates)}"
+        if rows_dir is not None:
+            summary += f"，逐套 TSV {archived}/{len(plates)}"
+        log(summary)
     if hasattr(source, "auto_refreshes"):
         log(f"本次自动重开查询页 {int(getattr(source, 'auto_refreshes') or 0)} 次（不需要验证码）")
     if hasattr(source, "human_queries"):
         log(f"本次人工验证码 {int(getattr(source, 'human_queries') or 0)} 次")
-    return (1 if failed else 0), wrote_any
+    return (1 if failed else 0), written > 0
 
 
 def _flush_print(message: str) -> None:
@@ -2386,7 +2454,9 @@ def run_listings(
     profile: Path | None = None,
     launch_browser: bool = True,
     policy: WaitPolicy | None = None,
-    plates: str = REGION_CAOYANG_PLATE,
+    plates: str | None = None,
+    daily_trial: bool = False,
+    no_prune: bool = False,
     source_factory=None,
     checkpoint_dir: Path | None = DEFAULT_CHECKPOINT_DIR,
     no_resume: bool = False,
@@ -2404,14 +2474,29 @@ def run_listings(
     if fixture_1m is not None and browser:
         raise ValueError("不要同时使用 --browser 和 fixture")
 
-    targets = resolve_plates(plates)
+    if not browser and fixture_1m is None:
+        raise ValueError(
+            "加 --browser 在本机 Chrome 里读挂牌，或用 --fixture-1m 和 --fixture-3m 回放已保存的页面。"
+        )
+    targets = resolve_plates(plates, daily_trial=daily_trial)
+    if fixture_1m is not None and len(targets) != 1:
+        raise ValueError("fixture 回放只支持一个板块，请用 --plates 指定一个板块 id")
+    if browser:
+        log = timestamped(log)
+        if rows_dir is None:
+            rows_dir = DEFAULT_ROWS_DIR
+    query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
+    archive = guard_rows_dir(rows_dir, root) if rows_dir is not None else None
+    if daily_trial:
+        no_prune = True
+        targets = [p for p in dict.fromkeys(targets) if not _already_complete(root, p, query_date, archive, log)]
+        if not targets:
+            log(f"{query_date} 日频试跑板块均已完成，无需补抓。")
+            return 0
 
     if fixture_1m is not None and fixture_3m is not None:
-        if len(targets) != 1:
-            raise ValueError("fixture 回放只支持一个板块（默认曹杨）")
         one_month = load_rows(fixture_1m)
         three_month = load_rows(fixture_3m)
-        query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
         plate = targets[0]
         document = build_signal(
             one_month,
@@ -2421,24 +2506,18 @@ def run_listings(
             approved=approved_names(root, slug=plate.slug),
             announced=announced_names(root, plate.slug),
         )
-        archive = guard_rows_dir(rows_dir, root) if rows_dir is not None else None
-        wrote = _write_with_history(
-            root, plate, document, one_month, three_month, query_date, archive, dry_run=dry_run, log=log
+        wrote, archive_ok = _write_with_history(
+            root, plate, document, one_month, three_month, query_date, archive,
+            dry_run=dry_run, daily_trial=daily_trial, log=log,
         )
         if not dry_run and wrote:
-            _regenerate_site_data(root, log)
+            _regenerate_site_data(root, log, no_prune=no_prune)
         elif dry_run:
             log("dry-run: no files written")
-        return 0
-
-    if not browser:
-        raise ValueError(
-            "加 --browser 在本机 Chrome 里读挂牌，或用 --fixture-1m 和 --fixture-3m 回放已保存的页面。"
-        )
+        return 1 if daily_trial and not archive_ok else 0
 
     refuse_in_ci()
     require_visible_desktop()
-    log = timestamped(log)
     chosen = policy or WaitPolicy(mode=captcha, timeout=captcha_timeout)
     if chosen.mode != captcha or chosen.timeout != captcha_timeout:
         chosen = replace(chosen, mode=captcha, timeout=captcha_timeout)
@@ -2449,10 +2528,8 @@ def run_listings(
     source = maker()
     if hasattr(source, "log"):
         source.log = log
-    query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
     code = 0
     wrote_any = False
-    archive = guard_rows_dir(rows_dir if rows_dir is not None else DEFAULT_ROWS_DIR, root)
     try:
         source.start(chosen)
         real_checkpoint_dir = DEFAULT_CHECKPOINT_DIR if checkpoint_dir is None else Path(checkpoint_dir).expanduser()
@@ -2463,6 +2540,7 @@ def run_listings(
             policy=chosen,
             query_date=query_date,
             dry_run=dry_run,
+            daily_trial=daily_trial,
             checkpoint_dir=real_checkpoint_dir,
             no_resume=no_resume,
             page_interval=page_interval,
@@ -2477,16 +2555,19 @@ def run_listings(
             source.close()
 
     if not dry_run and wrote_any:
-        _regenerate_site_data(root, log)
+        _regenerate_site_data(root, log, no_prune=no_prune)
     return code
 
 
-def _regenerate_site_data(root: Path, log) -> None:
+def _regenerate_site_data(root: Path, log, *, no_prune: bool = False) -> None:
     """Any written plate file refreshes site/tiers/data.json and the reports."""
     from huchai.listings_prune import apply_review
     from huchai.volume import write_volume_artifacts
 
-    apply_review(root, dry_run=False, log=log)
+    if no_prune:
+        log("跳过已核小区自动复核，不写 approved.json。")
+    else:
+        apply_review(root, dry_run=False, log=log)
     data_path, report_path = write_volume_artifacts(root)
     log(str(data_path))
     log(str(report_path))

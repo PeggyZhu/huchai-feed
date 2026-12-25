@@ -26,7 +26,7 @@ python3 -m huchai crawl --browser --dry-run      # 只看数字，不写文件
 - **必须有显示器**（云电脑的 VNC 桌面就是）。没有图形界面时脚本会退回 `--headless=new`，实测这种模式源站返回 HTTP 400，读不到数，那种情况请用下面的 `import`。
 - **不在 CI 里跑**。检测到 `CI` / `GITHUB_ACTIONS` 等会直接拒绝——数据中心的新浏览器正是这道墙存在的理由。
 
-### 小区挂牌增速（本机浏览器，每周一次）
+### 小区挂牌增速（本机浏览器，默认周频）
 
 这是另一份数据，不写 `fangdi.json`，也不改网签。数字来自二手房**房源查询**，筛的是**普陀区 / 曹杨板块**（板块，不是把「曹杨新村」当作小区名去搜）。挂牌时间分别查「1个月」和「3个月」，翻完所有页。
 
@@ -36,7 +36,12 @@ python3 -m huchai crawl --browser --dry-run      # 只看数字，不写文件
 python3 -m huchai listings --browser --dry-run          # 只打印，不写文件
 python3 -m huchai listings --browser                    # 写入 data/listings/caoyang-查询日.json，并重新生成小区页
 python3 -m huchai listings --browser --captcha exit     # 自动恢复不了就停，不等人
+python3 -m huchai listings --browser --daily-trial      # 依次试跑光新、真如、曹杨
 ```
+
+**日频试跑**仍生成预警和小区页，跳过 `approved.json` 写入。标有 `daily_trial: true` 的快照也不计入后续名单复核。单用 `--no-prune` 只跳过本次写入，快照仍计入后续复核。
+
+试跑补抓时保留 `--daily-trial` 和原存档目录，跨日加 `--now YYYY-MM-DD` 指定原查询日。JSON 的 `crawled_at` 记录实际抓完的北京时间。试跑只补 JSON 或逐套 TSV 缺失、校验失败的板块。可加 `--plates 板块id` 缩小范围，`--no-resume` 只清除待补板块的检查点。试跑写入或校验失败返回 1，保留检查点。
 
 **正常情况下不用输验证码。** 查询表单上的图形码只在网页里点「查询」时校验，结果接口本身不要它。程序直接在页面里请求结果接口，所以平时一个码都不用输。
 
@@ -65,7 +70,7 @@ CAPTCHA: waiting for human in Chrome window
 
 预警**不会**自动进对外的小区信号，也不改档位。核过之后仍由人工写进 `data/listings/approved.json`。已核小区（例如曹杨五村、曹杨九村、曹杨二村）会更新数字。弱预警从不自动加入已核小区。
 
-已核小区会按该板块历次挂牌预警走势复核（`huchai/listings_prune.py`）。挂牌流水线在算出预警之后自动跑这一步；也可以单独重算：
+已核小区默认按该板块历次非试跑的挂牌预警走势自动复核（`huchai/listings_prune.py`）。也可以单独重算。
 
 ```bash
 python3 -m huchai listings-prune --dry-run    # 只打印，不写文件

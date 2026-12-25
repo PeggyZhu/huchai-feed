@@ -340,11 +340,19 @@ def evaluate_community(
     }
 
 
+def _review_history(root: Path) -> dict[str, list[dict]]:
+    """Exclude trial snapshots from removal counts and dates, including later weekly reviews."""
+    return {
+        slug: [doc for doc in docs if not doc.get("daily_trial")]
+        for slug, docs in plate_history(root).items()
+    }
+
+
 def review_approved(root: Path, raw: dict | None = None) -> dict:
     """Evaluate every approved 小区 from saved plate files. Read-only."""
     root = Path(root).resolve()
     raw = raw if raw is not None else load_approval(root)
-    history = plate_history(root)
+    history = _review_history(root)
     approved_sets, announced = _approval(root)
     join_dates = fill_join_dates(raw, root)
     protected = protected_names(raw)
@@ -401,7 +409,7 @@ def apply_review(root: Path, *, dry_run: bool = False, log=print) -> dict:
     raw = json.loads(path.read_text(encoding="utf-8"))
     plan = review_approved(root, raw)
     latest = None
-    history = plate_history(root)
+    history = _review_history(root)
     for docs in history.values():
         if docs:
             date = docs[-1]["查询日"]

@@ -154,11 +154,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     listings.add_argument(
         "--plates",
-        default="614bbaf257063723",
-        help="all = 普陀全部 9 个板块；district = 普陀全区一次查询按小区分组；或逗号分隔的板块 id",
+        help="默认曹杨，日频试跑默认光新、真如、曹杨。可指定逗号分隔的板块 id、all（9 个板块）或 district（全区一次查询）",
     )
+    listings.add_argument(
+        "--daily-trial", action="store_true",
+        help="日频试跑，只补同一查询日未完成的板块，不写 approved.json，试跑快照不计入后续移除复核",
+    )
+    listings.add_argument("--no-prune", action="store_true", help="本次跳过已核小区自动复核，不写 approved.json")
     listings.add_argument("--checkpoint-dir", type=Path, default=None, help="检查点目录，默认 ~/.huchai/listings-checkpoints")
-    listings.add_argument("--no-resume", action="store_true", help="忽略已有检查点并重抓")
+    listings.add_argument("--no-resume", action="store_true", help="丢弃检查点重抓，日频试跑仍跳过已完成板块")
     listings.add_argument("--page-interval", type=float, default=1.0, help="翻页间隔秒数，默认 1.0")
     listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
     listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
@@ -265,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 launch_browser=not args.no_launch,
                 plates=args.plates,
+                daily_trial=args.daily_trial,
+                no_prune=args.no_prune,
                 checkpoint_dir=args.checkpoint_dir,
                 no_resume=args.no_resume,
                 page_interval=args.page_interval,
