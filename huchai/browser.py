@@ -152,6 +152,17 @@ def launch(
             f'  chrome --remote-debugging-port={port} --user-data-dir="{profile}" {url}'
         )
     profile.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    if sys.platform.startswith("linux"):
+        from .desktop import clear_dead_lock, select_display
+
+        if not headless and env.get("DISPLAY"):
+            selected = select_display(env["DISPLAY"])
+            if selected != env["DISPLAY"]:
+                print(f"原 DISPLAY={env['DISPLAY']} 不可用，Chrome 改用 {selected}")
+                env["DISPLAY"] = selected
+        if clear_dead_lock(profile):
+            print(f"已清理本机已退出进程的残留锁：{profile / 'SingletonLock'}")
     command = chrome_args(binary, port, profile, url, headless=headless)
     print("正在启动浏览器窗口：")
     print("  " + " ".join(command))
@@ -162,6 +173,7 @@ def launch(
         offset = sink.tell()
         process = subprocess.Popen(
             command,
+            env=env,
             stdout=sink,
             stderr=sink,
             start_new_session=True,

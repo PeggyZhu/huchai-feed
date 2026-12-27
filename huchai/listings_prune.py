@@ -2,8 +2,8 @@
 
 After alerts are computed, each approved 小区 is scored on that plate's
 saved ``data/listings/<plate>-<查询日>.json`` history. Weak or missing alerts
-mark 降温观察. Two consecutive crawls with no alert, or three consecutive
-crawls without a 强 alert, remove the 小区 and record 自动移除. Official
+mark 降温观察. Two weekly confirmations without alerts, or three
+without a 强 alert, remove the 小区 and record 自动移除. Official
 announcement protection, grace after 加入日, and neutral crawls (failed /
 incomplete plate file, or no computable row) are applied first.
 
@@ -20,10 +20,11 @@ import subprocess
 from pathlib import Path
 
 from huchai.listings import LISTINGS_DIR
-from huchai.listings_alerts import _approval, evaluate_snapshot, plate_history, track
+from huchai.listings_alerts import _approval, evaluate_snapshot, plate_history, plate_label, track
 from huchai.listings_crawl import APPROVAL_FILE, load_approval
 
-GRACE_CRAWLS = 2
+GRACE_DAYS = 14
+CONFIRM_DAYS = 7
 NO_ALERT_REMOVE = 2
 NO_STRONG_REMOVE = 3
 REMOVAL_REASON = "预警消退"
@@ -42,9 +43,9 @@ JOIN_INFERENCE_NOTE = (
 )
 
 PRUNE_RULES = (
-    "加入已核小区之后的前 2 次该板块抓取为宽限期，不自动移除。宽限期内的抓取不计入连续消退次数。",
+    "加入后前 14 个自然日为宽限期。宽限结束后每隔至少 7 天有有效正式快照才计一次，缺测不补计。",
     "任一期为弱或没有预警，仍留在已核小区，但标为降温观察。",
-    "连续 2 期完全没有预警，或连续 3 期没有强预警（弱或没有），自动移出已核小区，原因记预警消退。",
+    "连续 2 次确认完全没有预警，或连续 3 次确认没有强预警（弱或没有），自动移出已核小区，原因记预警消退。",
     "任一期强预警清零连续计数，并取消降温观察。持续（连续触发把弱升为强）按强计。",
     "核验状态为已公告、已公告移除、或其它已公告状态的小区，不自动移除。",
     "该板块已保存文件不完整或标为抓取失败，或该小区当天没有可计算的预警行（例如前 2 个月为 0 且旧文件没有冷启动），这一期中性：不计入移除，也不清零。没有写下文件的日期不进入该板块的抓取序列。",
@@ -260,15 +261,13 @@ def evaluate_community(
                 "级别": level,
                 "记号": _level_token(level, missing, incomplete),
                 "中性": incomplete or missing,
-                "宽限": False,
             }
         )
 
-    post_join = [item for item in timeline if item["查询日"] > join_date]
-    grace_dates = {item["查询日"] for item in post_join[:GRACE_CRAWLS]}
-    for item in timeline:
-        item["宽限"] = item["查询日"] in grace_dates
-
+    grace_end = dt.date.fromisoformat(join_date) + dt.timedelta(days=GRACE_DAYS)
+    interval = dt.timedelta(days=CONFIRM_DAYS)
+    alert_anchor = strong_anchor = grace_end
+    in_grace = not timeline or dt.date.fromisoformat(timeline[-1]["查询日"]) <= grace_end
     no_alert = 0
     no_strong = 0
     observe = False
@@ -277,28 +276,27 @@ def evaluate_community(
     sequence = []
     for item in timeline:
         sequence.append(f"{item['查询日']}:{item['记号']}")
+        day = dt.date.fromisoformat(item["查询日"])
         if item["中性"]:
             continue
         last_level = item["级别"]
         last_date = item["查询日"]
-        if item["级别"] == "强":
-            no_alert = 0
+        observe = last_level != "强"
+        if day <= grace_end:
+            continue
+        # Positive evidence interrupts a run immediately, even between confirmations.
+        if last_level == "强":
             no_strong = 0
-            observe = False
-            continue
-        observe = True
-        # Join-day / pre-join crawls and the grace window can mark 降温观察,
-        # but they do not count toward the consecutive removal thresholds.
-        if item["查询日"] <= join_date or item["宽限"]:
-            continue
-        no_strong += 1
-        if item["级别"] is None:
-            no_alert += 1
-        else:
+            strong_anchor = day
+        elif day - strong_anchor >= interval:
+            no_strong += 1
+            strong_anchor = day
+        if last_level is not None:
             no_alert = 0
-
-    # First 2 crawls with 查询日 after 加入日 are grace: never removed yet.
-    in_grace = len(post_join) <= GRACE_CRAWLS
+            alert_anchor = day
+        elif day - alert_anchor >= interval:
+            no_alert += 1
+            alert_anchor = day
 
     remove = False
     reason = None
@@ -340,19 +338,11 @@ def evaluate_community(
     }
 
 
-def _review_history(root: Path) -> dict[str, list[dict]]:
-    """Exclude trial snapshots from removal counts and dates, including later weekly reviews."""
-    return {
-        slug: [doc for doc in docs if not doc.get("daily_trial")]
-        for slug, docs in plate_history(root).items()
-    }
-
-
 def review_approved(root: Path, raw: dict | None = None) -> dict:
     """Evaluate every approved 小区 from saved plate files. Read-only."""
     root = Path(root).resolve()
     raw = raw if raw is not None else load_approval(root)
-    history = _review_history(root)
+    history = plate_history(root)
     approved_sets, announced = _approval(root)
     join_dates = fill_join_dates(raw, root)
     protected = protected_names(raw)
@@ -409,7 +399,7 @@ def apply_review(root: Path, *, dry_run: bool = False, log=print) -> dict:
     raw = json.loads(path.read_text(encoding="utf-8"))
     plan = review_approved(root, raw)
     latest = None
-    history = _review_history(root)
+    history = plate_history(root)
     for docs in history.values():
         if docs:
             date = docs[-1]["查询日"]
@@ -478,7 +468,7 @@ def _plate_labels(root: Path) -> dict[str, str]:
     for slug, docs in plate_history(root).items():
         if not docs:
             continue
-        labels[slug] = (docs[-1].get("板块") or slug).replace("普陀区 ", "")
+        labels[slug] = plate_label(slug, docs[-1])
     return labels
 
 

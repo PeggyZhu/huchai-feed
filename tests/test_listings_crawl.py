@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 from huchai.browser import chrome_args
 from huchai.errors import SourceBlocked, SourceError
@@ -524,7 +525,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("不在 CI", stderr.getvalue())
         saved = {name: os.environ.pop(name, None) for name in ("DISPLAY", "WAYLAND_DISPLAY")}
         try:
-            with self.assertRaises(ValueError) as caught:
+            with patch.object(sys, "platform", "linux"), self.assertRaises(ValueError) as caught:
                 require_visible_desktop()
         finally:
             for name, value in saved.items():

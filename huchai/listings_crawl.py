@@ -1,4 +1,4 @@
-"""Read 普陀板块 listing rows through a real Chrome window and score 挂牌增速.
+"""Read Shanghai listing rows through a real Chrome window and score 挂牌增速.
 
 Same rule as ``huchai crawl --browser``: a normal installed Chrome, the shared
 profile, and no run under CI. This module does not solve, OCR, replay, or
@@ -247,8 +247,10 @@ def resolve_plates(spec: str | None = None, *, daily_trial: bool = False) -> lis
     text = (spec or "").strip()
     if not text:
         if daily_trial:
-            return [plate for plate in PUTUO_PLATES if plate.slug in {"guangxin", "zhenru", "caoyang"}]
+            return [PLATES_BY_SLUG[s] for s in ("guangxin", "zhenru", "caoyang", "pengpu", "quyang")]
         text = REGION_CAOYANG_PLATE
+    if text == "all-known":
+        return list(ALL_PLATES)
     if text == "all":
         return list(PUTUO_PLATES)
     if text == "district":
@@ -766,10 +768,10 @@ def interpret_form(fields: list[dict] | None) -> QueryShape:
             if text in THREE_MONTH_LABELS or value in THREE_MONTH_LABELS:
                 shape = replace(shape, time_key=name, time_3m=value or text)
                 saw_three = True
-        if DISTRICT_PUTUO in texts:
+        if KNOWN_DISTRICT_IDS.intersection(texts):
             shape = replace(shape, district_key=name)
-        if REGION_CAOYANG_PLATE in texts:
-            label = texts[REGION_CAOYANG_PLATE]
+        if PLATES_BY_ID.keys() & texts.keys():
+            label = texts.get(REGION_CAOYANG_PLATE)
             if label == "曹杨新村":
                 raise ValueError("曹杨板块的选项名写成了小区「曹杨新村」，停止，不用这个条件。")
             shape = replace(shape, region_key=name)
@@ -2166,7 +2168,7 @@ def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if isinstance(doc, dict):
+        if isinstance(doc, dict) and not doc.get("daily_trial"):
             documents.append(doc)
     if not documents:
         return fallback
@@ -2178,19 +2180,31 @@ def approved_names(root: Path, slug: str = "caoyang") -> tuple[str, ...]:
     return tuple(names) if names else fallback
 
 
-def _plate_path(root: Path, plate: Plate, query_date: str) -> Path:
-    return root / LISTINGS_DIR / f"{plate.slug}-{query_date}.json"
+def _plate_path(root: Path, plate: Plate, query_date: str, *, trial: bool) -> Path:
+    directory = root / LISTINGS_DIR
+    if trial:
+        directory /= "daily-trial"
+    return directory / f"{plate.slug}-{query_date}.json"
 
 
 def _already_complete(root: Path, plate: Plate, query_date: str, rows_dir: Path | None, log) -> bool:
     """Check the final files independently of the short-lived page checkpoints."""
     from huchai.listings_prune import crawl_incomplete
 
-    path = _plate_path(root, plate, query_date)
+    path = _plate_path(root, plate, query_date, trial=True)
     if not path.is_file():
-        return False
+        # Before isolation, trials shared the formal folder. Only accept marked trials.
+        if rows_dir is not None and archive_path(rows_dir, plate.slug, query_date).exists():
+            return False
+        path = _plate_path(root, plate, query_date, trial=False)
+        if not path.is_file():
+            return False
+        if rows_dir is not None:
+            rows_dir = rows_dir.parent
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and not doc.get("daily_trial"):
+            return False
         if crawl_incomplete(doc) or doc["查询日"] != query_date or doc.get("板块") != f"{plate.district_name} {plate.name}":
             raise ValueError("JSON 不完整或板块、查询日不符")
         if rows_dir is not None:
@@ -2215,7 +2229,7 @@ def _write_plate_document(root: Path, plate: Plate, document: dict, *, dry_run: 
     if dry_run:
         log(rendered)
         return False
-    path = _plate_path(root, plate, document["查询日"])
+    path = _plate_path(root, plate, document["查询日"], trial=bool(document.get("daily_trial")))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
@@ -2288,7 +2302,8 @@ def _write_with_history(
         document["daily_trial"] = True
     last_rows, prev_rows = split_by_prefix(one_month, three_month)
     if rows_dir is not None:
-        attach_history(document, rows_dir, plate.slug, query_date, last_rows, prev_rows, log=log)
+        attach_history(document, rows_dir, plate.slug, query_date, last_rows, prev_rows,
+                       log=log, snapshot_dir=None if daily_trial else root / LISTINGS_DIR)
         if "跨快照" not in document:
             log(f"{plate.name}：本机没有更早的逐套存档，只用单次快照的规则。")
     wrote = _write_plate_document(root, plate, document, dry_run=dry_run, log=log)
@@ -2503,11 +2518,21 @@ def run_listings(
             rows_dir = DEFAULT_ROWS_DIR
     query_date = (now or dt.datetime.now(SHANGHAI).date()).isoformat()
     archive = guard_rows_dir(rows_dir, root) if rows_dir is not None else None
+    requested = list(dict.fromkeys(targets))
+
+    def report_trial():
+        if daily_trial and not dry_run and archive is not None:
+            from huchai.listings_daily import write_report
+
+            write_report(root, archive.parent, dt.date.fromisoformat(query_date), requested, log)
+
     if daily_trial:
-        no_prune = True
+        if archive is not None:
+            archive /= "daily-trial"
         targets = [p for p in dict.fromkeys(targets) if not _already_complete(root, p, query_date, archive, log)]
         if not targets:
             log(f"{query_date} 日频试跑板块均已完成，无需补抓。")
+            report_trial()
             return 0
 
     if fixture_1m is not None and fixture_3m is not None:
@@ -2526,10 +2551,12 @@ def run_listings(
             root, plate, document, one_month, three_month, query_date, archive,
             dry_run=dry_run, daily_trial=daily_trial, log=log,
         )
-        if not dry_run and wrote:
+        if not dry_run and wrote and not daily_trial:
             _regenerate_site_data(root, log, no_prune=no_prune)
         elif dry_run:
             log("dry-run: no files written")
+        if archive_ok:
+            report_trial()
         return 1 if daily_trial and not archive_ok else 0
 
     refuse_in_ci()
@@ -2549,6 +2576,8 @@ def run_listings(
     try:
         source.start(chosen)
         real_checkpoint_dir = DEFAULT_CHECKPOINT_DIR if checkpoint_dir is None else Path(checkpoint_dir).expanduser()
+        if daily_trial:
+            real_checkpoint_dir /= "daily-trial"
         code, wrote_any = crawl_plates(
             root,
             source,
@@ -2570,7 +2599,8 @@ def run_listings(
         if not getattr(source, "leave_open", False):
             source.close()
 
-    if not dry_run and wrote_any:
+    report_trial()
+    if not dry_run and wrote_any and not daily_trial:
         _regenerate_site_data(root, log, no_prune=no_prune)
     return code
 
