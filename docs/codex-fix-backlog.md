@@ -123,3 +123,15 @@ python3 -m huchai crawl --browser --login-timeout 30 --dry-run
 
 - **第 2 项复现**：`--daily-trial` 结束后仍重写了 `site/tiers/data.json` 和 `samples/m2/listing_backtest.md`。现在工作区里这两个文件是未提交改动，板块日期混杂：光新、真如、曹杨、彭浦、曲阳为 12-27，其余普陀板块仍为 12-23。
 - **第 3 项复现**：回落观察仍按抓取次数计。12-25 → 12-27 只隔 2 个自然日、多了 1 次抓取，光新 南泉苑、延长小区 和 真如 真光九街坊 就从“观察中”变成“回落”（未触发次数 2 → 3）。
+
+---
+
+## 9. 云机复验 989a507 新发现（2026-12-27 14:55，Asia/Shanghai）
+
+- **测试套件在云机上失败 1 条**：`python3 -m unittest discover -s tests` → `Ran 322 tests ... FAILED (failures=1, skipped=1)`；基线 529da6f 为 `Ran 311 tests ... OK`。
+- **失败用例**：`test_listings_recovery.LaunchDiagnosticsTests.test_lock_from_another_machine_is_pointed_out_but_kept`，断言 `'爬虫不会自动删除' not found`。
+- **原因**：该用例的“另一台机器”锁写成 `grok-bot-vm-413870565-151345`，而这台云机的主机名正好是 `grok-bot-vm-413870565`，PID 151345 已退出。新加的 `clear_dead_lock()` 把它当成本机残留锁删掉，启动失败信息里不再带锁提示。GitHub Actions 的主机名不同，所以那边能通过。
+- **性质**：产品行为符合预期（本机已退出 PID 的锁应清理）；问题在测试依赖主机名，且 `stale_profile_lock()` 的说明仍写“爬虫不会自动删除”，与现在会自动清理本机残留锁不一致。
+- **修复方向**：用例改用一个保证不等于当前主机名的名字（例如 `other-host-151345`）；同步更新 `stale_profile_lock()` 的说明文字。
+
+- **网签调度器仍未接入显示器预检（已知范围，复验确认）**：`scheduler.py` 仍 `setdefault("DISPLAY", ":2")`，`crawl_daily.py` 的 `crawl_env()` 和 `screenshot()` 仍用 `DISPLAY` 或 `:2`，没有调用 `python3 -m huchai.desktop`；调度器使用的 `/home/box/shared/huchai-wangqian/huchai-feed` 在 `main` 5d94939，尚无 `huchai/desktop.py`。仓库内 Chrome 子进程会自行切换显示器，但 ffmpeg 截图仍取决于调度器的 `DISPLAY`。目前 `:2` 已于 14:26 重新起来，可连接；若 `:2` 再次消失，截图仍会失败。外部脚本未改动。
