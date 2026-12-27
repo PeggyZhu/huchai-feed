@@ -16,7 +16,7 @@ echo "Local preview directory: $temp"
 mkdir "$temp/candidate"
 for f in fangdi.json snapshots data daily; do cp -R "$live/$f" "$temp/candidate/"; done
 python3 -m huchai.live check --live "$live"
-python3 -m huchai.live export --live "$temp/candidate" --source "$source_dir" --net "$net" --day "$day"
+python3 -m huchai.live export --strict --live "$temp/candidate" --source "$source_dir" --net "$net" --day "$day"
 python3 -m huchai.live build --live "$temp/candidate" --previous "$live" --out "$temp/site"
 python3 - "$temp/site" "$day" <<'PY'
 from pathlib import Path

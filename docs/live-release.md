@@ -16,7 +16,11 @@ bash scripts/verify_live.sh "$SOURCE" "$LIVE" "$NET" 2026-12-27
 
 先确认调度器指向独立的、已验证的生产代码和最新的正式网签目录。合并前将 main 新增数据同步入 data-live，核对没有倒退。正式切换前不要开启仓库变量 HUCHAI_LIVE，不要改云机现有写入目标。合并本身不会切换数据源。
 
-获准上线后，停止原先直接推送 main 的网签任务，保留本机抓取，避免双写。新调度器在网签和挂牌都结束后串行执行下列命令。LIVE 是只含公开汇总的独立 data-live checkout，代码和私有存档均不在该目录。使用同一个查询日完成跨午夜补抓；五板块默认名单可用 --plates 显式替换。不要用单个板块的报告覆盖完整日报。
+获准上线后，停止原先直接推送 main 的网签任务，保留本机抓取，避免双写。新调度器在任一任务结束后即可串行发布，两个来源不得并发写同一检出。LIVE 是只含公开汇总的独立 data-live checkout，代码和私有存档均不在该目录。使用同一个查询日完成跨午夜补抓；五板块计划固定为光新、真如、曹杨、彭浦、曲阳。--plates 只选择本次读取的板块，未完成的计划板块仍计入分母。额外板块加入当日计划。
+
+网签单独完成时加 `--net-only --net "$NET"`，只发挂牌时省略 `--net "$NET"`。联合导出有一个来源失败时会在标准错误输出警告，保留该来源旧数据并允许另一个来源发布。全部失败则非零退出、不写入。调度器应记录警告并补跑。验收脚本用 `--strict`，任一来源失败即停止。
+
+同日补抓保留已完成的板块、3/7/14 天窗口及已有对照。较上次可以改用更近的对照日。同一窗口数值或预警冲突时，拒绝本次挂牌更新，核实原始存档后通过独立的纠错审查处理，不自动覆盖。
 
 ```bash
 set -eu
@@ -25,7 +29,10 @@ test -z "$(git -C "$LIVE" status --porcelain)"
 git -C "$LIVE" pull --ff-only origin data-live
 python3 -m huchai.live export --source "$SOURCE" --net "$NET" --live "$LIVE" --day "$DAY"
 python3 -m huchai.live build --live "$LIVE" --out "$(mktemp -d)/site"
-git -C "$LIVE" add -- daily/"$DAY".json fangdi.json snapshots data/netsign
+git -C "$LIVE" add -- fangdi.json snapshots data/netsign
+if test -f "$LIVE/daily/$DAY.json"; then
+  git -C "$LIVE" add -- "daily/$DAY.json"
+fi
 if ! git -C "$LIVE" diff --cached --quiet; then
   git -C "$LIVE" commit -m "发布 $DAY 日频汇总和网签"
   git -C "$LIVE" push origin HEAD:data-live

@@ -4,6 +4,7 @@ import datetime as dt
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 
 from .build_site import build_site
@@ -24,6 +25,10 @@ TAGS = {"新挂集中", "集中消失待核"}
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+# Publication scope is independent of the subset selected by a retry.
+DAILY_PLAN = ("guangxin", "zhenru", "caoyang", "pengpu", "quyang")
 
 
 def aggregate(root, rows, day, plates):
@@ -48,6 +53,11 @@ def aggregate(root, rows, day, plates):
             entry["windows"].setdefault("last", window)
             if gap in WINDOWS:
                 entry["windows"][str(gap)] = window
+    selected = {p["slug"]: p for p in report["plates"]}
+    report["plates"] = [
+        selected.get(slug, {"slug": slug, "ready": False, "windows": {}})
+        for slug in dict.fromkeys((*DAILY_PLAN, *selected))
+    ]
     validate_report(report)
     return report
 
@@ -80,6 +90,11 @@ def validate_report(report):
                 require(isinstance(item["预警"], list) and item["预警"] and set(item["预警"]) <= TAGS, "提醒类型异常")
             for field, key in (("新增", "added"), ("消失", "gone")):
                 require(sum(x[field] for x in w["alerts"]) <= w[key], "明细超出板块汇总")
+        if windows:
+            key = str(windows["last"]["gap"])
+            if key in windows:
+                require(windows[key] == windows["last"], "同一对照日的统计不一致")
+    require(set(DAILY_PLAN) <= seen, "日报缺少计划板块")
     require(any(p["ready"] for p in report["plates"]), "所有板块缺测，保留上一版")
 
 
@@ -127,8 +142,7 @@ def check(root, previous=None):
             if name.startswith("daily/"):
                 before, after = (load_json(folder / name) for folder in (previous, root))
                 require(name == last or before == after, "历史日报被冻结")
-                good = lambda r: {p["slug"] for p in r["plates"] if p["ready"]}
-                require(good(before) <= good(after), "已完成板块不能丢失")
+                require(merge_retry(before, after) == after, "已完成板块或已有窗口不能丢失")
     print(f"网签 {current['asOf']} · 日报 {dates[-1]} · 共 {len(dates)} 期")
     return dates
 
@@ -156,32 +170,83 @@ def publish(root, previous, out):
     atomic_write(out / "daily/data.json", dump(bundle))
 
 
-def export(args):
+def merge_retry(before, after):
+    """Fill gaps, preserving prior evidence. Only 'last' may advance to a closer date."""
+    require(before["date"] == after["date"], "仅可合并同日报告")
+    merged = {p["slug"]: p for p in after["plates"]}
+    for old in before["plates"]:
+        slug = old["slug"]
+        new = merged.get(slug)
+        if not new or not new["ready"]:
+            merged[slug] = old
+            continue
+        windows = new["windows"].copy()
+        for key, prior in old["windows"].items():
+            candidate = windows.get(key)
+            if key == "last" and candidate and candidate["gap"] < prior["gap"]:
+                if str(prior["gap"]) in windows:
+                    require(windows[str(prior["gap"])] == prior, "对照数据冲突")
+                continue
+            if candidate and candidate["gap"] == prior["gap"]:
+                require(candidate == prior, f"{slug} 已有窗口数据冲突，请人工核实")
+            windows[key] = prior
+        merged[slug] = dict(new, windows=windows)
+    return dict(after, plates=list(merged.values()))
+
+
+def stage_listings(args, stage):
     report = aggregate(args.source, args.rows_dir, args.day, resolve_plates(args.plates, daily_trial=True))
+    path = stage / "daily" / f"{args.day}.json"
+    if path.is_file():
+        report = merge_retry(load_json(path), report)
+    atomic_write(path, dump(report))
+
+
+def stage_net(args, stage):
+    require((args.net / "fangdi.json").is_file(), "网签输入不存在")
+    for pattern in ("fangdi.json", "snapshots/*.json", "data/netsign/*.json"):
+        for path in args.net.glob(pattern):
+            rel = path.relative_to(args.net)
+            require(PUBLIC.fullmatch(rel.as_posix()) and not path.is_symlink(), "网签文件名不合法")
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, stage / rel)
+
+
+def export(args):
     root = args.live
-    require((root / "fangdi.json").is_file(), "请先检出 data-live")
+    check(root)
+    baseline = inventory(root)
+    net_only = getattr(args, "net_only", False)
+    require(not net_only or args.net, "--net-only 需要 --net")
+    sources = [] if net_only else [("挂牌", stage_listings)]
+    if args.net:
+        sources.append(("网签", stage_net))
+    passed = []
     with tempfile.TemporaryDirectory() as temp:
-        stage = Path(temp)
-        for name in inventory(root):
-            (stage / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / name, stage / name)
-        target = f"daily/{args.day}.json"
-        (stage / "daily").mkdir(exist_ok=True)
-        atomic_write(stage / target, dump(report))
-        if args.net:
-            for pattern in ("fangdi.json", "snapshots/*.json", "data/netsign/*.json"):
-                for path in args.net.glob(pattern):
-                    rel = path.relative_to(args.net)
-                    require(PUBLIC.fullmatch(rel.as_posix()) and not path.is_symlink(), "网签文件名不合法")
-                    (stage / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(path, stage / rel)
-        check(stage, root)
-        for name in sorted(inventory(stage)):
+        candidate = root
+        for label, prepare in sources:
+            stage = Path(temp) / label
+            for name in inventory(candidate):
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(candidate / name, stage / name)
+            try:
+                prepare(args, stage)
+                check(stage, root)
+            except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                print(f"警告：{label}更新失败，保留上一版。{exc}", file=sys.stderr)
+                continue
+            candidate = stage
+            passed.append(label)
+        require(passed, "所有请求的数据源均失败，未写入")
+        if getattr(args, "strict", False):
+            require(len(passed) == len(sources), "验收模式要求所有数据源通过")
+        require(baseline <= inventory(candidate), "缺少历史文件")
+        for name in sorted(inventory(candidate)):
             path = root / name
-            if not path.exists() or path.read_bytes() != (stage / name).read_bytes():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(path, (stage / name).read_text(encoding="utf-8"))
+            if not path.exists() or path.read_bytes() != (candidate / name).read_bytes():
+                atomic_write(path, (candidate / name).read_text(encoding="utf-8"))
                 print(name)
+        print("通过校验：" + "、".join(passed))
 
 
 if __name__ == "__main__":
@@ -191,10 +256,12 @@ if __name__ == "__main__":
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--out", type=Path, default=Path("dist"))
     parser.add_argument("--net", type=Path)
+    parser.add_argument("--net-only", action="store_true", help="仅更新网签，不读取挂牌存档")
     parser.add_argument("--source", type=Path, default=CODE)
     parser.add_argument("--rows-dir", type=Path, default=DEFAULT_ROWS_DIR)
     parser.add_argument("--day", type=dt.date.fromisoformat, default=dt.datetime.now(SHANGHAI).date())
-    parser.add_argument("--plates")
+    parser.add_argument("--plates", help="本次读取的板块范围，不缩减五板块计划")
+    parser.add_argument("--strict", action="store_true", help="导出时任一来源失败均不写入")
     args = parser.parse_args()
     if args.mode == "export":
         export(args)
