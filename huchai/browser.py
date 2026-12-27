@@ -224,10 +224,10 @@ def _pid_alive(pid: int) -> bool:
 
 
 def stale_profile_lock(profile: Path) -> str | None:
-    """Describe a SingletonLock that no live Chrome on this machine holds.
+    """Explain a lock still present after launch. This diagnostic is read-only.
 
-    Only reports. Removing the lock is left to a person, who can check that no
-    other Chrome is using the profile.
+    Linux launch may clear a verified dead local lock before starting Chrome.
+    Remote locks and locks with uncertain ownership must be preserved.
     """
     if sys.platform.startswith("win"):
         return None
@@ -239,11 +239,13 @@ def stale_profile_lock(profile: Path) -> str | None:
     host, _, pid_text = target.rpartition("-")
     if not host or not pid_text.isdigit():
         return None
-    advice = f"确认没有 Chrome 在用这个 profile 后，可以手动删除 {lock} 再重跑；爬虫不会自动删除。"
     if host != socket.gethostname():
-        return f"profile 锁 {lock} 指向另一台机器 {host} 上的进程 {pid_text}，Chrome 会拒绝启动。{advice}"
+        return (f"profile 锁 {lock} 指向另一台机器 {host} 上的进程 {pid_text}。"
+                "已保留异机锁，请先在该机器上确认 Chrome 是否仍在使用此配置。")
     if not _pid_alive(int(pid_text)):
-        return f"profile 锁 {lock} 指向的进程 {pid_text} 已经不存在，像是上次异常退出留下的残留锁。{advice}"
+        return (f"profile 锁 {lock} 指向的进程 {pid_text} 已经不存在。"
+                "Linux 启动前仅在确认本机进程已退出且配置未被占用时自动清理。"
+                "此锁仍存在，请检查配置占用和目录权限后重试。")
     return None
 
 

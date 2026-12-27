@@ -135,3 +135,37 @@ python3 -m huchai crawl --browser --login-timeout 30 --dry-run
 - **修复方向**：用例改用一个保证不等于当前主机名的名字（例如 `other-host-151345`）；同步更新 `stale_profile_lock()` 的说明文字。
 
 - **网签调度器仍未接入显示器预检（已知范围，复验确认）**：`scheduler.py` 仍 `setdefault("DISPLAY", ":2")`，`crawl_daily.py` 的 `crawl_env()` 和 `screenshot()` 仍用 `DISPLAY` 或 `:2`，没有调用 `python3 -m huchai.desktop`；调度器使用的 `/home/box/shared/huchai-wangqian/huchai-feed` 在 `main` 5d94939，尚无 `huchai/desktop.py`。仓库内 Chrome 子进程会自行切换显示器，但 ffmpeg 截图仍取决于调度器的 `DISPLAY`。目前 `:2` 已于 14:26 重新起来，可连接；若 `:2` 再次消失，截图仍会失败。外部脚本未改动。
+
+### 第 9 项处理进度与云机交接
+
+**仓库端已修。** 异机锁用例基于当前主机名构造不同的锁主，检查原符号链接目标未变。本机死 PID 用例模拟进程已退出。提示分别说明异机锁保留和 Linux 本机锁清理条件。没有改变生产清锁策略。
+
+**外部调度器待 Grok 在云机修改和实测。** 不改 main，不重复写网签。先备份两个外部脚本和原调度配置。生产 checkout 尚无 desktop 模块时，将下面的 HUCHAI_PREFLIGHT_ROOT 指向已验证的 codex 独立检出目录（包含 huchai/desktop.py），不要切换正在运行的生产仓库分支。待 main 合入预检模块后可改回生产目录。
+
+在 crawl_daily.py 中共用一个预检函数。每次任务执行前调用，直接执行脚本和经 scheduler.py 调用都要覆盖。示意代码：
+
+```python
+import os
+import re
+import subprocess
+import sys
+
+def checked_env(base_env):
+    env = dict(base_env)
+    root = env["HUCHAI_PREFLIGHT_ROOT"]
+    result = subprocess.run(
+        [sys.executable, "-m", "huchai.desktop"],
+        cwd=root, env=env, text=True, capture_output=True, timeout=30,
+    )
+    display = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r":\d+(?:\.\d+)?", display):
+        raise RuntimeError(f"显示器预检失败 {result.stderr.strip()}")
+    env["DISPLAY"] = display
+    return env
+```
+
+1. scheduler.py 移除固定 :2 的默认值。传递 HUCHAI_PREFLIGHT_ROOT 和候选顺序 HUCHAI_DISPLAYS=:3,:1，保留原 XAUTHORITY。每轮都重新探测，不在常驻进程中永久缓存显示器。
+2. crawl_daily.py 移除 crawl_env() 和 screenshot() 的 :2 回退。将 checked_env() 返回的同一份环境传给抓取和 ffmpeg。x11grab 的 -i 也必须从该环境的 DISPLAY 生成，保留原截图偏移，不要重复追加 .0。记录选中显示器、返回码与截图结果，不打印整个环境。
+3. 若预检失败，停止本轮，记录错误并按原调度策略重试。若截图时原显示器已失效，记录失败并重新预检后重跑完整只读验证，不以另一块空桌面截图判为成功。检查复用 Chrome 时窗口确实位于截图使用的显示器。
+4. 验收时先在 codex 跑全套单测。再走真实调度入口，以 --dry-run 分别测试有效 DISPLAY、无效 :9 配合可用候选，以及 :9 配合全不可用候选。前两项应能读取网签、截图非空且可看到目标窗口；最后一项应明确失败且不启动抓取和截图。不要停掉真实 X 服务来模拟。不要将截图、环境变量或凭据上传仓库。
+5. 回传测试结果、选中显示器、网签日期与套数、截图核对结果及未解决项。仅在云端验收通过后标记此项完成。

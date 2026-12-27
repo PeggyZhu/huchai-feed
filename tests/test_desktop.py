@@ -28,7 +28,7 @@ class DesktopTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             profile = Path(tmp)
             lock = profile / "SingletonLock"
-            lock.symlink_to("other-host-123")
+            lock.symlink_to(f"other-{socket.gethostname()}-123")
             self.assertFalse(desktop.clear_dead_lock(profile))
             lock.unlink()
             lock.symlink_to(f"{socket.gethostname()}-{os.getpid()}")
