@@ -1,0 +1,100 @@
+# Codex 待修问题清单（huchai-feed）
+
+最后更新：2026-12-27（Asia/Shanghai）
+说明：本清单汇总网签调度器故障、12-25 日频试跑暴露的历史问题，以及 12-27 新增静安区彭浦板块、虹口区曲阳板块试跑过程中发现的报错与限制，供后续统一交给 Codex 修复。
+
+---
+
+## 1. 网签自动调度器启动 Chrome 失败（2026-12-27）
+
+- **发生时间**：2026-12-27 13:03:40（Asia/Shanghai）
+- **位置 / 进程**：`/home/box/shared/huchai-wangqian/scheduler.py`（PID 20332）
+- **执行命令**：`python3 -m huchai crawl --browser --login-timeout 30 --dry-run`（环境变量 `DISPLAY=:2`）
+- **退出码**：`1`
+- **直接报错**：
+  - Chrome 启动失败：`Missing X server or $DISPLAY`（`ozone_platform_x11.cc:257`、`aura/env.cc:253`）
+  - 截图失败（ffmpeg）：`Cannot open display :2`
+  - 残留锁文件：`/home/box/.huchai/chrome-profile/SingletonLock`（指向已退出进程 PID `308675`）
+- **影响**：`origin/main` 未新增 2026-12-26 网签数据，最新记录停留在 2026-12-26 10:14 录入的 2026-12-25 网签（`c1d486a`）。
+- **根因与修复方向**：
+  - 当前宿主机可用 Xvfb 为 `:1`（PID 1144）与 `:3`（PID 306839），`:2` 不存在。
+  - 调度器应检查目标 `DISPLAY` 是否可用（或自启/切换可用 Xvfb），并在确认无存活 Chrome 进程后清理残留 `SingletonLock`，再执行抓取。
+
+---
+
+## 2. `--daily-trial` 试跑会重写站点与回测文件（2026-12-25 试跑暴露）
+
+- **位置**：`huchai/listings_crawl.py`（`run_listings` -> `_regenerate_site_data`）
+- **现象**：`--daily-trial` 跑完后自动调用 `_regenerate_site_data()`，顺带重写 `site/tiers/data.json` 和 `samples/m2/listing_backtest.md`（以及 `samples/m2/volume_backtest.md`），导致：
+  1. 页面出现“部分板块是新日期、其余板块是旧日期”的混合状态；
+  2. 工作区留下未提交的站点和报告改动。
+- **修复方向**：`--daily-trial` 模式下默认不重写 `site/tiers/data.json` 与 `samples/m2/*.md`（或提供独立参数控制），只落盘板块 JSON 快照与本机逐套 TSV。
+
+---
+
+## 3. 预警的连续确认与回落仍按“抓取次数”而非“自然日”计算（2026-12-25 试跑暴露）
+
+- **位置**：`huchai/listings_alerts.py`（及 `huchai/listings_prune.py` 相关历史窗口逻辑）
+- **现象**：预警的连续确认（升强）和降温/回落判定目前按历史快照的“抓取次数”计，而不是按自然日间隔计。改为日频抓取后，多抓一次就会加速触发升强或回落（12-25 试跑中宜川三村、宁川路139弄、桃浦路2055弄即因此从观察中变为回落）。
+- **修复方向**：将连续确认、观察期和回落判定改为基于快照 `查询日` 的自然日口径，避免抓取频率提高导致信号抖动。
+
+---
+
+## 4. 2026-12-27 五板块日频试跑结果（光新、真如、曹杨 + 新增静安区彭浦、虹口区曲阳）
+
+- **命令**：`DISPLAY=:3 python3 -u -m huchai listings --browser --daily-trial --now 2026-12-27 --port 9223 --profile /home/box/.huchai/chrome-profile-trial --captcha exit --plates guangxin,zhenru,caoyang,pengpu,quyang`
+- **日志**：`/workspace/huchai-codex-audit/manual-daily-trial-2026-12-27.log`
+- **时间**：2026-12-27 13:23:43 → 14:30:51（Asia/Shanghai），共 67 分 08 秒；**退出码 0**。
+- **结果**：5/5 板块完成，日志中**没有 Traceback、报错或抓取失败**；自动重开查询页 0 次，人工验证码 0 次；`本次写入校验：JSON 5/5，逐套 TSV 5/5`；`跳过已核小区自动复核，不写 approved.json`。
+
+| 板块 | 时间 | 耗时 | 页数（1个月+3个月） | 行数（1个月/3个月） | JSON/TSV |
+|---|---|---|---|---|---|
+| 光新 | 13:23:52–13:48:28 | 24 分 36 秒 | 73+198 = 271 | 728 / 1975 | 通过 / 通过 |
+| 真如 | 13:48:30–14:02:56 | 14 分 26 秒 | 43+113 = 156 | 430 / 1123 | 通过 / 通过 |
+| 曹杨 | 14:02:58–14:08:05 | 5 分 07 秒 | 15+39 = 54 | 144 / 389 | 通过 / 通过 |
+| 彭浦（静安） | 14:08:07–14:24:02 | 15 分 55 秒 | 46+123 = 169 | 453 / 1223 | 通过 / 通过 |
+| 曲阳（虹口） | 14:24:04–14:30:51 | 6 分 47 秒 | 23+52 = 75 | 228 / 512 | 通过 / 通过 |
+
+- 新增板块的快照正确写入了所属区：`pengpu-2026-12-27.json` 的 `板块` 为 `静安区 彭浦板块`，`quyang-2026-12-27.json` 为 `虹口区 曲阳板块`，说明按板块所属区查询生效。
+- 新增板块的配置只在本地 `codex` 工作区、尚未提交：`huchai/listings_crawl.py` 增加 `DISTRICT_JINGAN`、`DISTRICT_HONGKOU`、`EXTRA_PLATES`，`Plate` 增加 `district_id` / `district_name`，`--plates` 支持 slug。
+- 抓取本身没有报错，但下游生成暴露了下面第 5–7 项与普陀区写死有关的问题；第 2、3 项在本轮再次复现。
+
+---
+
+## 5. 新板块的待核验动作写死为“查普陀区政府网”（2026-12-27 新增板块暴露）
+
+- **位置**：`huchai/listings_alerts.py:679`
+  ```python
+  REVIEW_ACTION = "查普陀区政府网（意愿征询、旧改、成套改造、征收范围）和贝壳成交；确认后由人工写入 approved.json。"
+  ```
+- **现象**：`site/tiers/data.json` 的 `挂牌预警.待核验` 中，静安区彭浦、虹口区曲阳的条目（如曲阳 广中三村、辉河路40弄、广中片；彭浦 长临路沿线、闻喜路沿线）的 `动作` 都让人去查**普陀区**政府网，核验指引指向了错误的区。
+- **修复方向**：按板块所属区生成核验动作（静安区 → 静安区政府网，虹口区 → 虹口区政府网），区名从板块配置（`Plate.district_name`）或快照 `板块` 字段的区前缀取得；补一条针对 pengpu / quyang 的测试。
+
+---
+
+## 6. 板块显示名只去掉“普陀区 ”前缀，新区板块名带区、普陀板块不带区（2026-12-27 新增板块暴露）
+
+- **位置**：
+  - `huchai/listings_alerts.py:699`：`plate_name = (latest.get("板块") or slug).replace("普陀区 ", "")`
+  - `huchai/listings_prune.py:481`：`labels[slug] = (docs[-1].get("板块") or slug).replace("普陀区 ", "")`
+- **现象**：预警条目、板块概览、片区、待核验、回落观察里，普陀板块显示为 `光新板块`、`真如板块`，而新板块显示为 `静安区 彭浦板块`、`虹口区 曲阳板块`，命名不一致；页面上也无法区分同名板块属于哪个区。
+- **修复方向**：统一命名规则——要么所有板块都去掉任意“xx区 ”前缀，要么所有板块都保留“区 + 板块”（建议统一为“区 + 板块”，因为以后会跨区）。两处共用同一个函数，并补测试。
+
+---
+
+## 7. 默认板块范围和帮助文字仍只覆盖普陀 9 个板块（2026-12-27 新增板块暴露）
+
+- **位置**：`huchai/listings_crawl.py` `resolve_plates()`
+  - `daily_trial` 且未给 `--plates` 时只返回 `guangxin, zhenru, caoyang`；
+  - `--plates all` 只返回 `PUTUO_PLATES`（普陀 9 个板块），不含 pengpu、quyang。
+- **位置**：`huchai/cli.py:156` 附近 `--plates` 帮助文字：“默认曹杨，日频试跑默认光新、真如、曹杨。可指定逗号分隔的板块 id、all（9 个板块）或 district（全区一次查询）”。
+- **现象**：本轮是显式传 `--plates guangxin,zhenru,caoyang,pengpu,quyang` 才抓到新板块；以后若直接跑 `--daily-trial` 或 `--plates all`，会漏掉彭浦和曲阳。
+- **修复方向**：先和 Bo 确认日频试跑默认是否应包含 5 个板块；`all` 的含义（普陀全区 9 个，还是全部已知板块）需要明确，并同步更新帮助文字。可考虑新增 `--plates all-known` 以免改变现有 `all` 的行为。
+- **附带（低优先级，仅文字）**：`huchai/listings.py:23` `LISTING_SOURCE` 写死“普陀区 曹杨板块”；`huchai/cli.py:130` 帮助文字“读普陀板块挂牌增速”；`huchai/listings_crawl.py:1` 模块说明“Read 普陀板块”。不影响结果，可顺手改成通用表述。
+
+---
+
+## 8. 第 2、3 项在 12-27 试跑中再次复现
+
+- **第 2 项复现**：`--daily-trial` 结束后仍重写了 `site/tiers/data.json` 和 `samples/m2/listing_backtest.md`。现在工作区里这两个文件是未提交改动，板块日期混杂：光新、真如、曹杨、彭浦、曲阳为 12-27，其余普陀板块仍为 12-23。
+- **第 3 项复现**：回落观察仍按抓取次数计。12-25 → 12-27 只隔 2 个自然日、多了 1 次抓取，光新 南泉苑、延长小区 和 真如 真光九街坊 就从“观察中”变成“回落”（未触发次数 2 → 3）。

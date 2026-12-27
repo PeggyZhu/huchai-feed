@@ -63,8 +63,11 @@ ENTRY_URL = "https://www.fangdi.com.cn/old_house/old_house.html"
 LIST_PAGE = "https://www.fangdi.com.cn/old_house/old_house_list.html"
 SELECT_URL = "https://www.fangdi.com.cn/oldhouse/selectOldHouse.action"
 
-# 普陀区
+# 普陀区 / 静安区 / 虹口区
 DISTRICT_PUTUO = "9999a061b2bf2968"
+DISTRICT_JINGAN = "3e9d0ed5cf865b9b"
+DISTRICT_HONGKOU = "e153da3d0ca1946e"
+KNOWN_DISTRICT_IDS = {DISTRICT_PUTUO, DISTRICT_JINGAN, DISTRICT_HONGKOU}
 REGION_CAOYANG_PLATE = "614bbaf257063723"
 
 APPROVED = ("曹杨五村", "曹杨九村", "曹杨二村")
@@ -173,6 +176,8 @@ class Plate:
     id: str
     name: str
     slug: str
+    district_id: str = DISTRICT_PUTUO
+    district_name: str = "普陀区"
 
 
 PUTUO_PLATES: tuple[Plate, ...] = (
@@ -186,9 +191,15 @@ PUTUO_PLATES: tuple[Plate, ...] = (
     Plate("614bbaf257063723", "曹杨板块", "caoyang"),
     Plate("0abba635c472ca8c", "长风板块", "changfeng"),
 )
+EXTRA_PLATES: tuple[Plate, ...] = (
+    Plate("aa8d986653325b8b", "彭浦板块", "pengpu", DISTRICT_JINGAN, "静安区"),
+    Plate("2fd050bb0e567fdf", "曲阳板块", "quyang", DISTRICT_HONGKOU, "虹口区"),
+)
+ALL_PLATES: tuple[Plate, ...] = PUTUO_PLATES + EXTRA_PLATES
 DISTRICT_PLATE = Plate("", "普陀区（全区）", "putuo")
 _CA0 = next(plate for plate in PUTUO_PLATES if plate.id == REGION_CAOYANG_PLATE)
-PLATES_BY_ID = {plate.id: plate for plate in PUTUO_PLATES}
+PLATES_BY_ID = {plate.id: plate for plate in ALL_PLATES}
+PLATES_BY_SLUG = {plate.slug: plate for plate in ALL_PLATES}
 KNOWN_REGION_IDS = set(PLATES_BY_ID)
 
 
@@ -245,10 +256,15 @@ def resolve_plates(spec: str | None = None, *, daily_trial: bool = False) -> lis
     ids = [item.strip() for item in text.split(",") if item.strip()]
     if not ids:
         raise ValueError("plates 不能为空")
-    bad = [item for item in ids if item not in PLATES_BY_ID]
-    if bad:
-        raise ValueError(f"未知板块 id: {bad[0]}")
-    return [PLATES_BY_ID[item] for item in ids]
+    resolved: list[Plate] = []
+    for item in ids:
+        if item in PLATES_BY_ID:
+            resolved.append(PLATES_BY_ID[item])
+        elif item in PLATES_BY_SLUG:
+            resolved.append(PLATES_BY_SLUG[item])
+        else:
+            raise ValueError(f"未知板块 id: {item}")
+    return resolved
 
 
 def _prompt(message: str) -> None:
@@ -779,18 +795,18 @@ def query_params(
     selected = plate or _CA0
     region_value = selected.id
     params = {
-        chosen.district_key: DISTRICT_PUTUO,
+        chosen.district_key: selected.district_id,
         chosen.region_key: region_value,
         chosen.time_key: chosen.time_value(time_label),
         chosen.page_key: str(page),
     }
     if "曹杨新村" in params.values() or "blockName" in params:
         raise ValueError("查询条件不能把曹杨新村当作小区，也不能带 blockName。")
-    if params[chosen.district_key] != DISTRICT_PUTUO:
-        raise ValueError("区县条件必须是普陀区编号。")
+    if params[chosen.district_key] not in KNOWN_DISTRICT_IDS:
+        raise ValueError(f"区县条件必须是已知区县编号，收到 {params[chosen.district_key]!r}。")
     region = params[chosen.region_key]
     if region not in ("", *KNOWN_REGION_IDS):
-        raise ValueError("区域条件必须是空（普陀全区）或普陀板块编号。")
+        raise ValueError("区域条件必须是空（普陀全区）或已知板块编号。")
     return params
 
 
@@ -911,7 +927,7 @@ def build_signal(
         "这是查询日仍挂着的挂牌存量，不是成交。已经卖掉或撤牌的广告看不到，前两个月因此偏低，增速会被放大。",
         f"{unassigned_total} 条 3 个月窗口内的板块挂牌只写了路名或没有识别出小区，没有归入任何小区，也没有硬归。",
         "网上房地产没有分小区成交。这里不补成交数字，也不改动全市网签快照 fangdi.json。",
-        f"查询用的是普陀区和{selected.name}编号，不是把曹杨新村当作小区名称去搜。",
+        f"查询用的是{selected.district_name}和{selected.name}编号，不是把曹杨新村当作小区名称去搜。",
     ]
     if selected.slug == "caoyang":
         limits.insert(
@@ -937,12 +953,12 @@ def build_signal(
         "标题": title,
         "口径": "挂牌存量",
         "查询日": query_date,
-        "板块": f"普陀区 {selected.name}",
+        "板块": f"{selected.district_name} {selected.name}",
         "来源": source_line,
         "来源URL": ENTRY_URL,
         "方法": [
             (
-                f"查询日 {query_date}（Asia/Shanghai），普陀区 / {selected.name} / 挂牌时间筛选。"
+                f"查询日 {query_date}（Asia/Shanghai），{selected.district_name} / {selected.name} / 挂牌时间筛选。"
                 f"1 个月结果 {raw_last} 行，3 个月结果 {three_count} 行。"
             ),
             (
@@ -1955,7 +1971,7 @@ class ChromeListingSource:
                 pass
             self.wait_policy.sleep(0.5)
         expr = _prepare_query_expression(
-            DISTRICT_PUTUO,
+            self.plate.district_id,
             self.plate.id,
             self.shape.time_value(time_label),
         )
@@ -2175,7 +2191,7 @@ def _already_complete(root: Path, plate: Plate, query_date: str, rows_dir: Path 
         return False
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        if crawl_incomplete(doc) or doc["查询日"] != query_date or doc.get("板块") != f"普陀区 {plate.name}":
+        if crawl_incomplete(doc) or doc["查询日"] != query_date or doc.get("板块") != f"{plate.district_name} {plate.name}":
             raise ValueError("JSON 不完整或板块、查询日不符")
         if rows_dir is not None:
             records = read_row_archive(archive_path(rows_dir, plate.slug, query_date))
