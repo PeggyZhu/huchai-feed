@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-27",
+  "plates": [
+    {
+      "slug": "guangxin",
+      "ready": true,
+      "windows": {
+        "last": {
+          "gap": 2,
+          "added": 38,
+          "gone": 31,
+          "alerts": []
+        }
+      }
+    },
+    {
+      "slug": "zhenru",
+      "ready": true,
+      "windows": {
+        "last": {
+          "gap": 2,
+          "added": 18,
+          "gone": 15,
+          "alerts": []
+        }
+      }
+    },
+    {
+      "slug": "caoyang",
+      "ready": true,
+      "windows": {
+        "last": {
+          "gap": 2,
+          "added": 9,
+          "gone": 7,
+          "alerts": []
+        }
+      }
+    },
+    {
+      "slug": "pengpu",
+      "ready": true,
+      "windows": {}
+    },
+    {
+      "slug": "quyang",
+      "ready": true,
+      "windows": {}
+    }
+  ]
+}
