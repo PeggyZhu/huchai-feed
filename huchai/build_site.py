@@ -47,6 +47,12 @@ def build_site(root: Path, out: Path) -> Path:
     tiers.mkdir()
     shutil.copyfile(site / "tiers" / "index.html", tiers / "index.html")
     (tiers / "data.json").write_text(dump_text(build_document(root)), encoding="utf-8")
+    if (site / "daily/index.html").exists():
+        daily = out / "daily"
+        daily.mkdir()
+        shutil.copyfile(site / "daily/index.html", daily / "index.html")
+        _assert_relative_assets(daily / "index.html")
+        (daily / "data.json").write_text(dump({"reports": []}), encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
     _assert_relative_assets(out / "index.html")
     _assert_relative_assets(tiers / "index.html")

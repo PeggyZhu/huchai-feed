@@ -20,5 +20,7 @@ jobs:
           python3 -m huchai import --deals 697 --date 2026-11-13 --now 2026-11-14 --dry-run
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
+      - name: Month estimate
+        run: node tests/month_estimate.test.js
       - name: Build the site
         run: python3 -m huchai build --out dist

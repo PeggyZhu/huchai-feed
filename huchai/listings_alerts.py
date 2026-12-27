@@ -64,7 +64,7 @@ ALERT_RULES = (
     "片区：同名序列（宜川一村、宜川三村…）或同一路名的地址键合成片区，门牌被遮挡的未归入行按路名只进片区，不进任何小区。片区合计达到弱，或片区里至少 2 个小区各自达到弱，就记片区联动。",
     "已公告移除（approved.json）或标成已公告拆迁的小区不进预警。预警不改档位。批准进已核小区仍由人工完成；已核小区可按预警消退规则自动移除。",
     "需要本机逐套存档：本次新出现的去重房源 ≥ 3 套，且相对板块新挂占比的偶然概率 ≤ 5%，记「新挂集中」（至少为弱）。上次近 1 个月的房源这次消失 ≥ 3 套且占一半以上，标「异动待核」，不升级。",
-    "多次快照：连续 2 次都触发时，本次的弱升为强（持续）。连续 3 次没有触发记回落；距最后一次触发超过 8 周移出。",
+    "正式快照：连续触发满 7 天，弱升为强（持续）。最后触发后每隔至少 7 天计一次未触发，连续 3 次记回落；距最后一次触发超过 8 周移出。",
 )
 
 
@@ -321,7 +321,7 @@ def read_row_archive(path: Path) -> list[dict]:
     return records
 
 
-def previous_archive(rows_dir: Path, slug: str, query_date: str) -> tuple[str, Path] | None:
+def previous_archive(rows_dir: Path, slug: str, query_date: str, *, snapshot_dir: Path | None = None) -> tuple[str, Path] | None:
     directory = Path(rows_dir)
     if not directory.is_dir():
         return None
@@ -330,6 +330,11 @@ def previous_archive(rows_dir: Path, slug: str, query_date: str) -> tuple[str, P
         match = _ARCHIVE_FILE.match(path.name)
         if not match or match["slug"] != slug or match["date"] >= query_date or not path.is_file():
             continue
+        # Older trial TSVs shared the formal directory. Check their JSON marker.
+        if snapshot_dir is not None:
+            snapshot = snapshot_dir / path.with_suffix(".json").name
+            if snapshot.is_file() and json.loads(snapshot.read_text(encoding="utf-8")).get("daily_trial"):
+                continue
         if found is None or match["date"] > found[0]:
             found = (match["date"], path)
     return found
@@ -388,11 +393,12 @@ def attach_history(
     last_rows: list,
     prev_rows: list,
     log=None,
+    snapshot_dir: Path | None = None,
 ) -> dict:
     """Add 跨快照 from the newest earlier local archive. No archive: unchanged."""
     if rows_dir is None:
         return document
-    found = previous_archive(rows_dir, slug, query_date)
+    found = previous_archive(rows_dir, slug, query_date, snapshot_dir=snapshot_dir)
     if found is None:
         return document
     previous_date, path = found
@@ -425,6 +431,8 @@ def plate_history(root: Path) -> dict[str, list[dict]]:
         if not match or not path.is_file():
             continue
         doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("daily_trial"):
+            continue
         doc.setdefault("查询日", match["date"])
         history.setdefault(match["slug"], []).append(doc)
     for docs in history.values():
@@ -553,6 +561,16 @@ def _days(earlier: str, later: str) -> int:
     return (dt.date.fromisoformat(later) - dt.date.fromisoformat(earlier)).days
 
 
+def _misses(last_hit: str, observations: list[tuple[str, bool]]) -> int:
+    """Count actual negative confirmations, never infer one from a gap."""
+    count = 0
+    for date, hit in observations:
+        if not hit and _days(last_hit, date) >= 7:
+            last_hit = date
+            count += 1
+    return count
+
+
 def track(history: list[tuple[str, bool]]) -> dict:
     """Streak bookkeeping over (查询日, 触发) pairs, oldest first; the last pair is now."""
     if not history:
@@ -564,23 +582,26 @@ def track(history: list[tuple[str, bool]]) -> dict:
     if current_hit:
         start = len(history) - 1
         for earlier, later in zip(reversed(hits[:-1]), reversed(hits)):
-            misses = later - earlier - 1
+            misses = _misses(history[earlier][0], history[earlier + 1:later])
             if misses >= FALLBACK_MISSES or _days(history[earlier][0], history[later][0]) > DROP_DAYS:
                 break
             start = earlier
         streak = 0
-        for _date, hit in reversed(history):
+        anchor = None
+        for date, hit in history[start:]:
             if not hit:
-                break
-            streak += 1
+                streak, anchor = 0, None
+            elif anchor is None or _days(anchor, date) >= 7:
+                streak += 1
+                anchor = date
         return {
-            "状态": "新出现" if start == len(history) - 1 else "持续",
+            "状态": "新出现" if _days(history[start][0], current_date) < 7 else "持续",
             "首次出现日": history[start][0],
             "连续次数": streak,
-            "上次触发": history[-2][1] if len(history) > 1 else False,
+            "上次触发": streak >= 2,
         }
     last_hit = hits[-1]
-    misses = len(history) - 1 - last_hit
+    misses = _misses(history[last_hit][0], history[last_hit + 1:])
     days = _days(history[last_hit][0], current_date)
     if days > DROP_DAYS:
         status = "移出"
@@ -676,7 +697,20 @@ def _unassigned_share(doc: dict) -> str | None:
     return pct_text(Fraction(_int(block.get("近1个月")), total))
 
 
-REVIEW_ACTION = "查普陀区政府网（意愿征询、旧改、成套改造、征收范围）和贝壳成交；确认后由人工写入 approved.json。"
+def plate_label(slug: str, doc: dict) -> str:
+    from .listings_crawl import PLATES_BY_SLUG
+
+    plate = PLATES_BY_SLUG.get(slug)
+    if plate:
+        return f"{plate.district_name} {plate.name}"
+    return doc.get("板块") or slug
+
+
+def review_action(label: str) -> str:
+    district, sep, _ = label.partition(" ")
+    if not sep or not district.endswith("区"):
+        district = "所属区"
+    return f"查{district}政府网（意愿征询、旧改、成套改造、征收范围）和贝壳成交；确认后由人工写入 approved.json。"
 REMOVAL_ACTION = "核对是否冻结下架、集中成交，或只是中介统一撤牌。"
 
 
@@ -696,7 +730,7 @@ def build_alert_document(root: Path) -> dict:
         board = latest.get("板块层") or {}
         d1, d2 = _int(board.get("去重近1个月")), _int(board.get("去重前2个月"))
         p0 = plate_p0(d1, d2)
-        plate_name = (latest.get("板块") or slug).replace("普陀区 ", "")
+        plate_name = plate_label(slug, latest)
         names = sorted({name for evaluation in evaluations for name in evaluation})
         for name in names:
             series = [(date, bool((evaluation.get(name) or {}).get("级别"))) for date, evaluation in zip(dates, evaluations)]
@@ -799,7 +833,7 @@ def build_alert_document(root: Path) -> dict:
                 "级别": record["级别"],
                 "原因": reasons,
                 "地址推定": record["键类型"] != "名称",
-                "动作": REMOVAL_ACTION if reasons == ["集中撤牌"] else REVIEW_ACTION,
+                "动作": REMOVAL_ACTION if reasons == ["集中撤牌"] else review_action(record["板块"]),
             }
         )
     for item in areas:
@@ -812,7 +846,7 @@ def build_alert_document(root: Path) -> dict:
                 "级别": item["级别"],
                 "原因": [f"片区联动：{'；'.join(item['触发'])}"],
                 "地址推定": False,
-                "动作": f"逐个核对成员（{'、'.join(members)}）是否在同一个旧改或更新范围里。" + REVIEW_ACTION,
+                "动作": f"逐个核对成员（{'、'.join(members)}）是否在同一个旧改或更新范围里。" + review_action(item["板块"]),
             }
         )
     fallback.sort(key=lambda item: (item["状态"] != "观察中", item["板块"], item["小区"]))

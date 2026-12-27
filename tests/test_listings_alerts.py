@@ -253,6 +253,27 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(track([("2026-10-01", True), ("2026-12-08", False)])["状态"], "移出")
         self.assertEqual(track([("2026-12-08", False)])["状态"], None)
 
+    def test_daily_queries_do_not_accelerate_weekly_confirmation(self):
+        hits = [(f"2026-12-{day:02}", True) for day in range(1, 9)]
+        self.assertFalse(track(hits[:-1])["上次触发"])
+        self.assertTrue(track(hits)["上次触发"])
+        self.assertFalse(track(hits[:1] + [("2026-12-07", False)] + hits[-1:])["上次触发"])
+        series = hits[:1] + [(f"2026-12-{day:02}", False) for day in range(2, 23)]
+        self.assertEqual(track(series[:-1])["状态"], "观察中")
+        self.assertEqual(track(series)["状态"], "回落")
+        self.assertEqual(track([series[0], series[-1]])["未触发次数"], 1)
+
+    def test_trial_files_never_advance_alert_history(self):
+        docs = [plate_doc("2026-12-01", [item("甲苑", 3, 1)])]
+        docs.extend(dict(plate_doc(day, []), daily_trial=True)
+                    for day in ("2026-12-08", "2026-12-15", "2026-12-22"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_docs(root, "testa", docs)
+            alerts = build_alert_document(root)
+        self.assertFalse(alerts["回落观察"])
+        self.assertEqual(alerts["条目"][0]["级别"], "弱")
+
     def test_history_drives_persistence_fallback_and_trend(self):
         weak = lambda name: item(name, 3, 1)  # noqa: E731
         docs = [
@@ -460,3 +481,31 @@ class PublishTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DistrictTests(unittest.TestCase):
+    def test_cross_district_review_and_labels(self):
+        from huchai.listings_crawl import resolve_plates
+        from huchai.listings_prune import _plate_labels
+
+        self.assertEqual([p.slug for p in resolve_plates(daily_trial=True)],
+                         ["guangxin", "zhenru", "caoyang", "pengpu", "quyang"])
+        self.assertEqual(len(resolve_plates("all")), 9)
+        self.assertEqual(len(resolve_plates("all-known")), 11)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plates = resolve_plates("guangxin,pengpu,quyang")
+            for plate in plates:
+                doc = plate_doc("2026-12-27", [item("测试一村", 10, 1), item("测试二村", 10, 1)])
+                doc["板块"] = plate.name
+                write_docs(root, plate.slug, [doc])
+            data = build_alert_document(root)
+            labels = _plate_labels(root)
+            for plate in plates:
+                label = f"{plate.district_name} {plate.name}"
+                self.assertEqual(labels[plate.slug], label)
+                items = [r for r in data["待核验"] if r["slug"] == plate.slug]
+                self.assertTrue(items)
+                for entry in items:
+                    self.assertEqual(entry["板块"], label)
+                    self.assertIn(plate.district_name + "政府网", entry["动作"])

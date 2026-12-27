@@ -725,21 +725,24 @@ class LaunchDiagnosticsTests(unittest.TestCase):
 
     def test_lock_from_another_machine_is_pointed_out_but_kept(self):
         lock = self.profile / "SingletonLock"
-        os.symlink("grok-bot-vm-413870565-151345", lock)
+        remote = "other-" + socket.gethostname()
+        os.symlink(f"{remote}-151345", lock)
         with self.assertRaises(SourceError) as caught:
             browser_module.launch(9, self.profile, url="about:blank", headless=True)
         message = str(caught.exception)
-        if socket.gethostname() != "grok-bot-vm-413870565":
-            self.assertIn("另一台机器 grok-bot-vm-413870565", message)
-        self.assertIn("爬虫不会自动删除", message)
-        self.assertTrue(lock.is_symlink())
+        self.assertIn(f"另一台机器 {remote}", message)
+        self.assertIn("已保留异机锁", message)
+        self.assertEqual(os.readlink(lock), f"{remote}-151345")
 
     def test_lock_held_by_a_dead_local_pid_is_called_stale(self):
         lock = self.profile / "SingletonLock"
-        dead = 2**22 + 12345
+        dead = 151345
         os.symlink(f"{socket.gethostname()}-{dead}", lock)
-        hint = browser_module.stale_profile_lock(self.profile)
+        with mock.patch.object(browser_module, "_pid_alive", return_value=False):
+            hint = browser_module.stale_profile_lock(self.profile)
         self.assertIn(f"进程 {dead} 已经不存在", hint)
+        self.assertIn("自动清理", hint)
+        self.assertTrue(lock.is_symlink())
 
     def test_live_lock_is_not_reported(self):
         os.symlink(f"{socket.gethostname()}-{os.getpid()}", self.profile / "SingletonLock")

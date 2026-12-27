@@ -152,6 +152,17 @@ def launch(
             f'  chrome --remote-debugging-port={port} --user-data-dir="{profile}" {url}'
         )
     profile.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    if sys.platform.startswith("linux"):
+        from .desktop import clear_dead_lock, select_display
+
+        if not headless and env.get("DISPLAY"):
+            selected = select_display(env["DISPLAY"])
+            if selected != env["DISPLAY"]:
+                print(f"原 DISPLAY={env['DISPLAY']} 不可用，Chrome 改用 {selected}")
+                env["DISPLAY"] = selected
+        if clear_dead_lock(profile):
+            print(f"已清理本机已退出进程的残留锁：{profile / 'SingletonLock'}")
     command = chrome_args(binary, port, profile, url, headless=headless)
     print("正在启动浏览器窗口：")
     print("  " + " ".join(command))
@@ -162,6 +173,7 @@ def launch(
         offset = sink.tell()
         process = subprocess.Popen(
             command,
+            env=env,
             stdout=sink,
             stderr=sink,
             start_new_session=True,
@@ -212,10 +224,10 @@ def _pid_alive(pid: int) -> bool:
 
 
 def stale_profile_lock(profile: Path) -> str | None:
-    """Describe a SingletonLock that no live Chrome on this machine holds.
+    """Explain a lock still present after launch. This diagnostic is read-only.
 
-    Only reports. Removing the lock is left to a person, who can check that no
-    other Chrome is using the profile.
+    Linux launch may clear a verified dead local lock before starting Chrome.
+    Remote locks and locks with uncertain ownership must be preserved.
     """
     if sys.platform.startswith("win"):
         return None
@@ -227,11 +239,13 @@ def stale_profile_lock(profile: Path) -> str | None:
     host, _, pid_text = target.rpartition("-")
     if not host or not pid_text.isdigit():
         return None
-    advice = f"确认没有 Chrome 在用这个 profile 后，可以手动删除 {lock} 再重跑；爬虫不会自动删除。"
     if host != socket.gethostname():
-        return f"profile 锁 {lock} 指向另一台机器 {host} 上的进程 {pid_text}，Chrome 会拒绝启动。{advice}"
+        return (f"profile 锁 {lock} 指向另一台机器 {host} 上的进程 {pid_text}。"
+                "已保留异机锁，请先在该机器上确认 Chrome 是否仍在使用此配置。")
     if not _pid_alive(int(pid_text)):
-        return f"profile 锁 {lock} 指向的进程 {pid_text} 已经不存在，像是上次异常退出留下的残留锁。{advice}"
+        return (f"profile 锁 {lock} 指向的进程 {pid_text} 已经不存在。"
+                "Linux 启动前仅在确认本机进程已退出且配置未被占用时自动清理。"
+                "此锁仍存在，请检查配置占用和目录权限后重试。")
     return None
 
 

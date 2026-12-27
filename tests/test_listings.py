@@ -63,6 +63,8 @@ def build_frozen_document() -> dict:
 def newest_listing_files(root: Path) -> dict[str, Path]:
     newest: dict[str, Path] = {}
     for path in sorted((root / "data" / "listings").glob("*-????-??-??.json")):
+        if json.loads(path.read_bytes()).get("daily_trial"):
+            continue
         newest[path.name[: -len("-YYYY-MM-DD.json")]] = path
     return newest
 

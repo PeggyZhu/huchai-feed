@@ -28,6 +28,31 @@ function fmtMtd(mtd) {
   return (mtd.complete === false ? "≥ " : "") + fmtDeals(mtd.deals);
 }
 
+// Display only. Never feed estimates into snapshots or change signals.
+function monthEstimate(snapshot) {
+  const mtd = snapshot.mtd || {};
+  const months = snapshot.monthly || [];
+  if (!mtd.partial || mtd.complete !== true || !Number.isInteger(mtd.deals) ||
+      mtd.deals < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(mtd.through)) return null;
+  const key = mtd.through.slice(0, 7);
+  const [year, month, day] = mtd.through.split("-").map(Number);
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (month < 1 || month > 12 || day < 1 || day >= days ||
+      (snapshot.asOf && !snapshot.asOf.startsWith(key)) ||
+      months.some(row => row.key === key && !row.partial)) return null;
+  const previousKey = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+  const previous = months.find(row => row.key === previousKey && !row.partial &&
+    row.complete !== false && Number.isInteger(row.deals) && row.deals > 0);
+  const deals = Math.round(mtd.deals * days / day);
+  const change = previous ? Number(((deals / previous.deals - 1) * 100).toFixed(1)) : null;
+  return {key, deals, day, days, previousKey, change};
+}
+
+function estimateComparison(estimate) {
+  return estimate.change === null ? "上月完整数据不足，暂无环比" :
+    "预计环比 " + fmtYoy(estimate.change) + "（较 " + estimate.previousKey + "）";
+}
+
 function missingKeys(snapshot) {
   const coverage = snapshot.dailyCoverage || {};
   return (coverage.missing || []).map((item) => item.key);
@@ -74,6 +99,10 @@ function renderSummary(snapshot) {
     ["最近完整月", complete ? complete.key : "—", complete ? fmtDeals(complete.deals) + " · 同比 " + fmtYoy(complete.yoy) : "还没有标成完整月"],
     ["最近收录单日", latestDay ? latestDay.key : "—", latestDay ? fmtDeals(latestDay.deals) : "—"],
   ];
+  const estimate = monthEstimate(snapshot);
+  if (estimate) {
+    cards.splice(2, 0, [estimate.key + " 全月预估", "约 " + fmtDeals(estimate.deals), estimateComparison(estimate)]);
+  }
   const grid = el("div", "cards");
   cards.forEach(([label, value, sub]) => {
     const card = el("article", "card");
@@ -81,7 +110,13 @@ function renderSummary(snapshot) {
     grid.append(card);
   });
   host.append(grid);
-  if (mtd.note) host.append(el("p", "note", mtd.note));
+  if (estimate) {
+    host.append(el("p", "note", "按截至 " + mtd.through + " 的累计 " + fmtDeals(mtd.deals) +
+      " ÷ " + estimate.day + " 天 × 全月 " + estimate.days + " 天估算。未调整节假日及月底成交波动，实际以公布数据为准。"));
+  } else if (mtd.partial && mtd.complete !== true) {
+    host.append(el("p", "note", "月内累计不完整，暂不估算全月。"));
+  }
+  if (mtd.note) host.append(el("p", "note", estimate ? mtd.note.replace("未完月，不估算整月。", "") : mtd.note));
   const missing = missingKeys(snapshot);
   if (missing.length) {
     const coverage = snapshot.dailyCoverage;
@@ -89,7 +124,7 @@ function renderSummary(snapshot) {
       "p",
       "note gap-note",
       coverage.from + " 至 " + coverage.through + " 缺失 " + missing.length + " 天单日网签：" +
-        missing.join("、") + "。没有任何快照收录这些天，页面不插值，也不估算。"
+        missing.join("、") + "。没有任何快照收录这些天，单日明细保留空缺。"
     ));
   }
   host.append(el("p", "note", "来源注记：" + (snapshot.source || "网上房地产")));
@@ -142,11 +177,14 @@ function toneLabel(tone) {
 function renderCharts(snapshot) {
   const host = document.getElementById("charts");
   host.replaceChildren();
-  host.append(chartPanel("月度成交（套）", (snapshot.monthly || []).map((row) => ({
-    label: Number(row.key.slice(5)) + "月",
+  const monthly = (snapshot.monthly || []).map((row) => ({
+    label: Number(row.key.slice(5)) + (row.partial ? "月累计" : "月"),
     value: row.deals,
     partial: Boolean(row.partial),
-  }))));
+  }));
+  const estimate = monthEstimate(snapshot);
+  if (estimate) monthly.push({label: Number(estimate.key.slice(5)) + "月预估", value: estimate.deals, estimate: true});
+  host.append(chartPanel(estimate ? "月度成交（套，蓝色为全月预估）" : "月度成交（套）", monthly));
   host.append(chartPanel("已收录单日（套，灰框为缺失）", dailySeries(snapshot).map((row) => ({
     label: row.key.slice(5),
     value: row.deals,
@@ -189,7 +227,7 @@ function chartPanel(title, rows) {
     rect.setAttribute("width", String(barW));
     rect.setAttribute("height", String(barHeight));
     rect.setAttribute("rx", "4");
-    rect.setAttribute("fill", row.partial ? "#c4a484" : "#9f2d2d");
+    rect.setAttribute("fill", row.estimate ? "#32688b" : row.partial ? "#c4a484" : "#9f2d2d");
     svg.append(rect);
     const value = document.createElementNS(SVG, "text");
     value.setAttribute("x", String(x + barW / 2));
@@ -243,11 +281,11 @@ function missingBar(x, barW, labelText) {
 function renderTables(snapshot) {
   const host = document.getElementById("tables");
   host.replaceChildren();
-  host.append(monthTable(snapshot.monthly || []));
+  host.append(monthTable(snapshot.monthly || [], monthEstimate(snapshot)));
   host.append(dailyTable(dailySeries(snapshot)));
 }
 
-function monthTable(rows) {
+function monthTable(rows, estimate) {
   const panel = el("div", "panel");
   panel.append(el("h3", null, "月度"));
   const table = document.createElement("table");
@@ -267,6 +305,12 @@ function monthTable(rows) {
     tr.append(el("td", null, row.note || ""));
     table.append(tr);
   });
+  if (estimate) {
+    const tr = el("tr", "estimate");
+    tr.append(el("td", null, estimate.key + " 预估"), el("td", "num", "约 " + fmtDeals(estimate.deals)),
+      el("td", "num", "—"), el("td", null, estimateComparison(estimate)));
+    table.append(tr);
+  }
   panel.append(table);
   return panel;
 }
@@ -397,4 +441,5 @@ async function main() {
   }
 }
 
-main();
+if (typeof document !== "undefined") main();
+if (typeof module !== "undefined") module.exports = {monthEstimate, estimateComparison};
