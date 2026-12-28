@@ -20,7 +20,7 @@ LISTINGS_DIR = Path("data") / "listings"
 
 CALIBER = "挂牌存量"
 
-LISTING_SOURCE = "上海市网上房地产 二手房 挂牌，普陀区 曹杨板块，按挂牌时间筛选。"
+LISTING_SOURCE = "上海市网上房地产 二手房 挂牌，按区、板块和挂牌时间筛选。"
 
 LISTING_DISCLAIMER = (
     "挂牌信号数是查询日仍挂在网上的房源，不是成交，也不是价格。"
@@ -88,6 +88,9 @@ def load_listings(root: Path) -> dict:
     if not files:
         raise ValueError(f"{LISTINGS_DIR.as_posix()}/ 里没有挂牌文件")
     documents = [json.loads(path.read_text(encoding="utf-8")) for path in files]
+    documents = [doc for doc in documents if not doc.get("daily_trial")]
+    if not documents:
+        raise ValueError("缺少曹杨正式挂牌快照")
     documents.sort(key=lambda item: item["查询日"])
     latest = documents[-1]
     rows = [_row(raw, index) for index, raw in enumerate(latest.get("小区") or [])]
@@ -132,18 +135,19 @@ def load_other_plates(root: Path) -> list[dict]:
     directory = root.resolve() / LISTINGS_DIR
     if not directory.is_dir():
         return []
-    newest: dict[str, tuple[str, Path]] = {}
+    newest: dict[str, tuple[str, dict]] = {}
     for path in directory.iterdir():
         match = _PLATE_FILE.match(path.name)
         if not match or match["slug"] == "caoyang" or not path.is_file():
             continue
         slug, date = match["slug"], match["date"]
         if slug not in newest or date > newest[slug][0]:
-            newest[slug] = (date, path)
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if not doc.get("daily_trial"):
+                newest[slug] = (date, doc)
     plates = []
     for slug in sorted(newest):
-        date, path = newest[slug]
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        date, doc = newest[slug]
         board = doc.get("板块层") or {}
         label = f"{slug} 板块层"
         counts = {key: _count(board.get(key), f"{label}的{key}") for key in ("近1个月", "前2个月", "去重近1个月", "去重前2个月")}
@@ -178,6 +182,8 @@ def load_other_plates(root: Path) -> list[dict]:
 
 def load_approval_review(root: Path) -> dict | None:
     """The 核验 record of approved.json: who was checked, against which announcement."""
+    from .listings_prune import PRUNE_RULES
+
     path = root.resolve() / LISTINGS_DIR / "approved.json"
     if not path.is_file():
         return None
@@ -201,7 +207,7 @@ def load_approval_review(root: Path) -> dict | None:
         "已公告移除": removed,
         "加入日": raw.get("加入日") or {},
         "加入日说明": raw.get("加入日说明") or "",
-        "预警移除规则": list(raw.get("预警移除规则") or []),
+        "预警移除规则": list(PRUNE_RULES),
         "降温观察": list(raw.get("降温观察") or []),
         "自动移除": list(raw.get("自动移除") or []),
     }

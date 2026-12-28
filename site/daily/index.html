@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>每日异动 · 沪拆信号</title>
+<style>
+:root{--ink:#2a241f;--soft:#695e55;--line:#dfd7ca;--red:#9e3429;--teal:#226757;--paper:#fffdf8}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f4efe6;font:15px/1.6 system-ui,"PingFang SC",sans-serif}
+main,nav{max-width:1100px;padding:0 24px;margin:auto}header{background:#291f1b;color:white}nav,.row,.tools,.legend,.tabs{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+nav{min-height:70px}nav a{color:#ebdcd2;text-decoration:none;padding:8px 0}nav a[aria-current]{color:white;border-bottom:2px solid #f2a68c}
+.logo{font:bold 23px serif;margin-right:auto;color:white}.logo i{display:inline-grid;place-items:center;font:600 19px serif;background:#a4392d;border:1px solid #efbfa7;width:34px;height:34px;margin-right:10px}
+main{padding-bottom:55px}.row{justify-content:space-between}.intro{margin:34px 0 22px}h1,h2,p{margin:0}h1{font:700 clamp(30px,4vw,42px)/1.45 serif}h2{font-size:20px}p,small,.muted,summary{color:var(--soft)}small{font-size:13px}
+select,button{font:inherit;cursor:pointer;color:inherit;background:var(--paper);border:1px solid #cfc5b8;border-radius:6px;padding:8px 12px}button[aria-pressed=true]{background:var(--red);color:white;border-color:var(--red)}:focus-visible{outline:3px solid #307392}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.cards article,section,details{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:20px}
+article b{display:block;font:600 30px/1.6 Georgia,serif;font-variant-numeric:tabular-nums}section,details{margin-top:18px}.tools{justify-content:space-between;margin:20px 0 8px}.tabs{gap:6px}
+.legend{font-size:13px;margin:14px 0}.dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}.add{background:#b55240}.gone{background:#358273}
+.grid{display:grid;grid-template-columns:1.45fr 1fr 2fr .6fr;align-items:center;gap:16px;padding:14px 0;border-top:1px solid var(--line)}
+.grid strong{font-size:16px}.grid>:last-child{text-align:right}.bars{display:grid;grid-template-columns:1fr 35px;gap:5px 8px;align-items:center;font:13px system-ui;font-variant-numeric:tabular-nums}
+.bars i{height:9px;border-radius:0 3px 3px 0}.plus{color:var(--red)}.minus{color:var(--teal)}.num{font:bold 22px Georgia,serif}.tag{font-size:13px;background:#f5e6d9;color:#813428;border-radius:4px;padding:4px 8px}
+.alert{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}.note{margin-top:12px;font-size:14px}.warn{color:#87341d}.hide,[hidden]{display:none!important}summary{cursor:pointer}details p{margin-top:10px}
+@media(max-width:730px){main,nav{padding-left:14px;padding-right:14px}nav{gap:12px;font-size:13px}.logo{font-size:18px}.logo i{display:none}.cards{grid-template-columns:1fr 1fr;gap:8px}.cards article,section,details{padding:14px}article b{font-size:25px}.grid{grid-template-columns:1.3fr 1.3fr .48fr;gap:7px}.grid>:nth-child(2){display:none}.mobile{display:block!important}.grid strong{font-size:14px}button{padding:7px 10px}.tabs{gap:4px}.legend{gap:10px}.num{font-size:19px}.intro{margin-top:23px}.row{gap:10px}}
+</style></head><body>
+<header><nav><a class="logo" href="../"><i>沪</i>沪拆信号</a><a href="../">网签</a><a href="../tiers/">小区信号</a><a href="./" aria-current="page">每日异动</a></nav></header>
+<main>
+<div class="row intro"><div><h1>每日异动</h1><p id="status" role="status">正在读取挂牌记录…</p></div><label>查询日　<select id="day" disabled></select></label></div>
+<div id="content" hidden>
+<div class="cards" id="cards" aria-live="polite"></div>
+<section>
+<div class="row"><h2>板块挂牌变化</h2><select aria-label="筛选区域" id="area"></select></div>
+<div class="tools"><div class="tabs" id="tabs" aria-label="比较时间"><button data-key="last">较上次</button><button data-key="3">3 天</button><button data-key="7">7 天</button><button data-key="14">14 天</button></div><div class="legend"><span><i class="dot add"></i>新增</span><span><i class="dot gone"></i>消失</span><span>单位 · 套</span></div></div>
+<div class="grid muted"><span>区域 / 板块</span><span>对照日期</span><span>房源变化</span><span>净增</span></div><div id="plates"></div>
+<p class="note" id="help"></p></section>
+<section><div class="row"><h2>小区异动提醒</h2><small>仅供核查，不改变正式评级</small></div><div id="alerts" aria-live="polite"></div></section>
+<details><summary>统计口径与数据完整性</summary>
+<p>较上次使用过去 14 天内最近一份有效存档，各板块间隔可能不同。固定窗口严格对照 3、7、14 天前的记录，缺测保留为空。采集覆盖率只统计本期计划内的板块。</p>
+<p>新增指本次近月挂牌在对照日三个月记录中未出现。消失指对照日近月挂牌在本次三个月记录中未出现。按房源键去重，净增为新增减消失。消失不等于成交、撤牌或征收。</p>
+<p>新挂集中要求至少新增 3 套，按板块新增占比计算的二项尾概率不超过 5%。集中消失要求至少消失 3 套且达到对照日近月挂牌的一半。仅统计可识别、未受公告保护的小区。</p></details>
+<p class="note" id="fresh"></p></div></main>
+<script>
+const $=id=>document.getElementById(id);
+const node=(tag,text,cls='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e};
+const option=(value,text)=>{const e=node('option',text);e.value=value;return e};
+let data,key='last';
+function metric(label,value,detail){
+ const box=node('article','');box.append(node('p',label),node('b',value),node('small',detail));return box;
+}
+function render(){
+ const r=data.reports.find(x=>x.date===$('day').value);
+ const rows=r.plates.filter(p=>data.labels[p.slug].startsWith($('area').value)).map(p=>({...p,w:p.windows[key]}));
+ const valid=rows.filter(p=>p.w),complete=rows.filter(p=>p.ready).length;
+ const alerts=valid.flatMap(p=>p.w.alerts.map(a=>({...a,plate:data.labels[p.slug]})));
+ const unique=new Set(alerts.map(a=>a.plate+' '+a.小区));
+ const label=key==='last'?'较上次':key+' 天';
+ $('cards').replaceChildren(metric('采集完成',complete+' / '+rows.length,complete===rows.length?'本期计划已完成':'有板块缺少有效快照'),
+ metric('可比较板块',valid.length+' / '+rows.length,label+' · 有效对照'),metric('提醒小区',valid.length?unique.size:'—',valid.length?'仅统计可比较板块':'等待基准数据'),metric('网签截至',data.asOf.slice(5),data.asOf.slice(0,4)+' 年 · 最新数据'));
+ for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.key===key);
+ const max=Math.max(1,...valid.flatMap(p=>[p.w.added,p.w.gone]));
+ $('plates').replaceChildren();
+ for(const p of rows){
+   const line=node('div','','grid'),title=node('div',''),w=p.w;
+   const [zone,name]=data.labels[p.slug].split(' ');
+   title.append(node('small',zone),node('br',''),node('strong',name));
+   const base=w?new Date(Date.parse(r.date)-w.gap*86400000).toISOString().slice(5,10)+' · '+w.gap+'天':'—';
+   if(w)title.append(node('small',base,'mobile hide'));
+   line.append(title,node('span',base,'muted'));
+   if(!w)line.append(node('small',!p.ready?'采集未完成':key==='last'?'暂无前期记录':'缺少对照日'),node('span','—','muted'));
+   else{
+    const bars=node('div','','bars');
+    for(const [cls,n] of [['add',w.added],['gone',w.gone]]){
+     const bar=node('i','',cls);bar.style.width=(100*n/max)+'%';bars.append(bar,node('span',n));
+    }
+    const net=w.added-w.gone;
+    line.append(bars,node('span',(net>0?'+':'')+net,'num '+(net>0?'plus':net<0?'minus':'')));
+   }
+   $('plates').append(line);
+ }
+ $('help').textContent=key==='last'?'按各板块最近有效快照比较，请留意间隔天数。':'对照日 '+new Date(Date.parse(r.date)-Number(key)*86400000).toISOString().slice(0,10)+'，缺日不按零套计算。';
+ $('alerts').replaceChildren();
+ if(!alerts.length)$('alerts').append(node('p',valid.length?'可比较板块中没有达到提醒阈值的小区。':'当前窗口没有可比较的记录，暂时无法判断。','note'));
+ for(const a of alerts){
+   const row=node('div','','row alert');row.append(node('strong',a.小区),node('small',a.plate),node('span',a.预警.join(' · '),'tag'),node('span','新增 '+a.新增+' · 消失 '+a.消失+' · 净增 '+a.净增));$('alerts').append(row);
+ }
+}
+function changeDay(){
+ const r=data.reports.find(x=>x.date===$('day').value);
+ const areas=new Set(r.plates.map(p=>data.labels[p.slug].split(' ')[0]));
+ $('area').replaceChildren(option('','全部区域'),...[...areas].map(z=>option(z,z)));render();
+}
+async function start(){
+ try{
+  data=window.previewData||await fetch('data.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()});
+  if(!data.reports.length){$('status').textContent='日频数据尚未接入，请稍后再查看。';return}
+  const last=data.reports.at(-1).date;
+  $('day').replaceChildren(...[...data.reports].reverse().map(r=>option(r.date,r.date)));$('day').disabled=false;
+  $('day').onchange=changeDay;$('area').onchange=render;
+  for(const b of $('tabs').children)b.onclick=()=>{key=b.dataset.key;render()};
+  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+  const age=(Date.parse(today)-Date.parse(last))/86400000;
+  $('status').textContent='上海二手房挂牌 · 最新查询日 '+last+(age>1?' · 已有 '+age+' 天未更新':'');
+  if(age>1)$('status').className='warn';
+  $('fresh').textContent='最近 '+data.reports.length+' 期 · 日期按北京时间计算 · 仅展示汇总数据';
+  changeDay();$('content').hidden=false;
+ }catch(e){$('status').textContent='日报加载失败，请刷新页面重试。'}
+}
+start();
+</script></body></html>

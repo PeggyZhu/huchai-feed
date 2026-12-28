@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
 
     listings = sub.add_parser(
         "listings",
-        help="用本机可见 Chrome 读普陀板块挂牌增速；不在 CI 里跑，不过验证码",
+        help="用本机可见 Chrome 读上海各区板块挂牌增速；不在 CI 里跑，不过验证码",
     )
     listings.add_argument("--root", type=Path, default=Path("."))
     listings.add_argument("--dry-run", action="store_true", help="读完并打印，不写文件，也不跑 volume")
@@ -154,11 +154,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     listings.add_argument(
         "--plates",
-        default="614bbaf257063723",
-        help="all = 普陀全部 9 个板块；district = 普陀全区一次查询按小区分组；或逗号分隔的板块 id",
+        help="默认曹杨，日频默认光新、真如、曹杨、彭浦、曲阳。逗号分隔 id 或 slug，all 为普陀 9 个，all-known 为全部 11 个，district 为普陀全区",
     )
+    listings.add_argument(
+        "--daily-trial", action="store_true",
+        help="日频试跑，只补同一查询日未完成的板块。写入 daily-trial 子目录，不更新页面、回测、正式预警或 approved.json",
+    )
+    listings.add_argument("--no-prune", action="store_true", help="本次跳过已核小区自动复核，不写 approved.json")
     listings.add_argument("--checkpoint-dir", type=Path, default=None, help="检查点目录，默认 ~/.huchai/listings-checkpoints")
-    listings.add_argument("--no-resume", action="store_true", help="忽略已有检查点并重抓")
+    listings.add_argument("--no-resume", action="store_true", help="丢弃检查点重抓，日频试跑仍跳过已完成板块")
     listings.add_argument("--page-interval", type=float, default=1.0, help="翻页间隔秒数，默认 1.0")
     listings.add_argument("--fixture-1m", type=Path, help="已保存的 1 个月 HTML/JSON/TSV，不访问网络")
     listings.add_argument("--fixture-3m", type=Path, help="已保存的 3 个月 HTML/JSON/TSV，不访问网络")
@@ -168,6 +172,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="逐套存档目录（只存本机，不能在仓库里）。--browser 默认 ~/.huchai/listings-rows；回放只在给出时存档",
     )
+
+    daily = sub.add_parser("listings-daily", help="从本机逐套存档生成独立的 3/7/14 天挂牌观察报告")
+    daily.add_argument("--root", type=Path, default=Path("."))
+    daily.add_argument("--rows-dir", type=Path)
+    daily.add_argument("--now", help="查询日 YYYY-MM-DD，默认上海今天")
+    daily.add_argument("--plates", default="all-known", help="id 或 slug 列表，all 为普陀九板块，默认 all-known 全部十一板块")
 
     prune = sub.add_parser(
         "listings-prune",
@@ -248,6 +258,15 @@ def main(argv: list[str] | None = None) -> int:
             print(data_path)
             print(report_path)
             return 0
+        if args.command == "listings-daily":
+            from huchai.listings_alerts import DEFAULT_ROWS_DIR, guard_rows_dir
+            from huchai.listings_crawl import SHANGHAI, resolve_plates
+            from huchai.listings_daily import write_report
+
+            date = dt.date.fromisoformat(args.now) if args.now else dt.datetime.now(SHANGHAI).date()
+            rows = guard_rows_dir(args.rows_dir or DEFAULT_ROWS_DIR, args.root)
+            write_report(args.root, rows, date, resolve_plates(args.plates))
+            return 0
         if args.command == "listings":
             from huchai.listings_crawl import run_listings
 
@@ -265,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 launch_browser=not args.no_launch,
                 plates=args.plates,
+                daily_trial=args.daily_trial,
+                no_prune=args.no_prune,
                 checkpoint_dir=args.checkpoint_dir,
                 no_resume=args.no_resume,
                 page_interval=args.page_interval,

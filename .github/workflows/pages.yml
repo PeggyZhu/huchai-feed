@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 3,7,15 * * *"
 
 permissions:
   contents: read
@@ -12,18 +14,40 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.HUCHAI_LIVE == 'true')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build the site
+        with:
+          persist-credentials: false
+      - name: Build from main during transition
+        if: vars.HUCHAI_LIVE != 'true'
         run: python3 -m huchai build --out dist
+      - name: Fetch only the data checkout
+        if: vars.HUCHAI_LIVE == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: data-live
+          path: live-input
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate and build with main code only
+        if: vars.HUCHAI_LIVE == 'true'
+        run: |
+          set -euo pipefail
+          previous=()
+          if git -C live-input cat-file -e HEAD^:daily 2>/dev/null; then
+            git -C live-input worktree add --detach "$RUNNER_TEMP/live-prev" HEAD^
+            previous=(--previous "$RUNNER_TEMP/live-prev")
+          fi
+          python3 -m huchai.live build --live live-input "${previous[@]}" --out dist
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

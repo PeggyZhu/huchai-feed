@@ -35,6 +35,8 @@ concurrency:
 
 jobs:
   refresh:
+    # The cloud scheduler owns the feed after cutover.
+    if: vars.HUCHAI_LIVE != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
