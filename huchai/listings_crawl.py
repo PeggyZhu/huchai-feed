@@ -275,7 +275,7 @@ def _prompt(message: str) -> None:
 
 @dataclass(frozen=True)
 class WaitPolicy:
-    mode: str = "wait"
+    mode: str = "exit"
     timeout: float = 600
     poll: float = 2
     settle: float = 1.5
@@ -746,7 +746,7 @@ def interpret_form(fields: list[dict] | None) -> QueryShape:
         if not isinstance(field, dict):
             continue
         name = str(field.get("name") or "").strip()
-        if not name:
+        if not name or name.lower() == "check_input":
             continue
         options = field.get("options") or []
         texts: dict[str, str] = {}
@@ -1054,16 +1054,15 @@ def wait_until_ready(classify, policy: WaitPolicy, on_captcha, on_fail) -> None:
     """Poll until classify() is 'ready'."""
     if policy.mode not in {"wait", "exit"}:
         raise ValueError("captcha 只能是 wait 或 exit")
+    kind = classify()
     for _ in range(policy.settle_polls):
-        if classify() == "ready":
-            return
+        if kind == "ready" or (policy.mode == "exit" and kind != "pending"):
+            break
         policy.sleep(policy.settle)
+        kind = classify()
     started = policy.clock()
     announced = False
-    while True:
-        kind = classify()
-        if kind == "ready":
-            return
+    while kind != "ready":
         if policy.mode == "exit" or policy.clock() - started >= policy.timeout:
             path = on_fail()
             raise SourceBlocked(
@@ -1077,6 +1076,7 @@ def wait_until_ready(classify, policy: WaitPolicy, on_captcha, on_fail) -> None:
             on_captcha()
             announced = True
         policy.sleep(policy.poll)
+        kind = classify()
 
 
 def fetch_with_retry(
@@ -1184,10 +1184,8 @@ def fetch_clear(
 ) -> str:
     """POST one result page.
 
-    A rejected request first reopens the entry page (``source.refresh_session``)
-    and retries, so a stale 瑞数 cookie needs no person. Only when the reopened
-    page itself shows a challenge, or every reopen still gets rejected, does it
-    fall back to the person in the Chrome window (or stop under ``--captcha exit``).
+    Stop on the first rejection by default. Only wait mode may reopen the
+    entry page and retry before asking for help in Chrome.
     """
     slot: dict[str, object] = {"body": "", "kind": "verify", "status": None}
 
@@ -1217,7 +1215,7 @@ def fetch_clear(
         return str(slot["body"])
 
     refresher = getattr(source, "refresh_session", None)
-    if callable(refresher) and refreshes:
+    if policy.mode == "wait" and callable(refresher) and refreshes:
         for attempt, delay in enumerate(refreshes, start=1):
             status = slot["status"]
             shown = f"HTTP {status}" if status is not None else "页面无响应"
@@ -1638,10 +1636,12 @@ _FORM_JS = """(() => {
     if (parent) return parent.innerText || "";
     return el.getAttribute("aria-label") || "";
   }
+  const queryNames = """ + json.dumps(("district", "region", "time", "listTime", *PAGE_KEYS)) + """;
   const fields = [];
   for (const el of document.querySelectorAll("select, input")) {
     const name = el.name || el.id || "";
-    if (!name) continue;
+    if ([el.name, el.id].some(key => /check_input|captcha|verify/i.test(key || ""))) continue;
+    if (!queryNames.includes(name)) continue;
     if (el.tagName === "SELECT") {
       fields.push({
         tag: "select",
@@ -1745,11 +1745,6 @@ def _prepare_query_expression(district: str, region: str, time_value: str) -> st
 
   const timeSel = document.querySelector("select[name='time']");
   const timeOk = pick(timeSel, cfg.time);
-
-  const input = document.querySelector("input[name='check_input']");
-  if (input && input.scrollIntoView) {{
-    input.scrollIntoView({{behavior: "instant", block: "center"}});
-  }}
 
   return JSON.stringify({{
     district: districtOk && districtSel && String(districtSel.value || "") === String(cfg.district),
@@ -1937,6 +1932,8 @@ class ChromeListingSource:
                 self._mark_window()
                 return True
             if kind == "captcha":
+                if chosen.mode == "exit":
+                    return False
                 # The $_ts interstitial clears itself in a real browser; only a
                 # challenge that stays is one for a person.
                 if challenged_at is None:
@@ -1948,6 +1945,8 @@ class ChromeListingSource:
         return False
 
     def request_human_query(self, time_label: str) -> None:
+        if self.wait_policy.mode != "wait":
+            return
         self.human_queries += 1
         if self.connection is None:
             return
@@ -2479,7 +2478,7 @@ def run_listings(
     now: dt.date | None = None,
     fixture_1m: Path | None = None,
     fixture_3m: Path | None = None,
-    captcha: str = "wait",
+    captcha: str = "exit",
     captcha_timeout: float = 600,
     port: int = 9222,
     profile: Path | None = None,

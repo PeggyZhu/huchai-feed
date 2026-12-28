@@ -143,8 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     listings.add_argument(
         "--captcha",
         choices=("wait", "exit"),
-        default="wait",
-        help="会话过期先自动重开查询页（最多 3 次）；仍被拒或页面要人机验证时：wait 等人工（默认），exit 停并留下截图",
+        default="exit",
+        help="exit（默认）首次被拒或遇到人机验证立即停止并截图，不重试；wait 允许自动重开查询页最多 3 次并等待人工验证",
     )
     listings.add_argument(
         "--captcha-timeout",

@@ -331,18 +331,23 @@ class RobustTests(unittest.TestCase):
         src = ChromeListingSource(launch_browser=False)
         src.connection = FakeConn("https://www.fangdi.com.cn/old_house/old_house.html")
         src.request_human_query("1个月")
+        self.assertEqual(src.connection.evals, [])
+        self.assertEqual(src.human_queries, 0)
+        src.wait_policy = WaitPolicy(mode="wait")
+        src.request_human_query("1个月")
         nav_calls = [m for m in src.connection.calls if m[0] == "Page.navigate"]
         self.assertEqual(len(nav_calls), 0)
 
         src2 = ChromeListingSource(launch_browser=False)
         src2.connection = FakeConn("https://www.fangdi.com.cn/old_house/old_house_list.html")
+        src2.wait_policy = WaitPolicy(mode="wait")
         src2.request_human_query("1个月")
         nav_calls2 = [m for m in src2.connection.calls if m[0] == "Page.navigate"]
         self.assertEqual(len(nav_calls2), 1)
         exprs = [e[0] for e in src2.connection.evals]
         prefill = [e for e in exprs if "lay-value" in e][-1]
         self.assertIn("lay-value", prefill)
-        self.assertNotIn("check_input.value", prefill)
+        self.assertNotIn("check_input", prefill)
         self.assertNotIn("imgVerify", prefill)
         self.assertTrue(any("【爬虫窗口】" in e for e in exprs))
 

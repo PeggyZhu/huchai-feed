@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import inspect
 import json
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from unittest.mock import Mock, patch
+
+from huchai.cli import main
 from huchai.errors import SourceBlocked
 from huchai.listings_crawl import (
     CAPTCHA_WAITING,
@@ -13,6 +17,10 @@ from huchai.listings_crawl import (
     REFRESH_BACKOFFS,
     ChromeListingSource,
     WaitPolicy,
+    _FORM_JS,
+    interpret_form,
+    run_listings,
+    wait_until_ready,
     crawl_plates,
     fetch_clear,
     resolve_plates,
@@ -141,13 +149,39 @@ class FetchClearRefreshTests(unittest.TestCase):
         self.assertEqual(source.auto_refreshes, 1)
         self.assertEqual(source.events[:3], [("fetch", 400), "refresh", "human"])
 
-    def test_exit_mode_stops_only_after_the_reopens_fail(self):
-        source = RefreshSource([STALE] * (1 + len(REFRESH_BACKOFFS)))
-        with self.assertRaises(SourceBlocked) as caught:
-            fetch_clear(source, "1个月", 1, policy(mode="exit"), log=lambda _m: None)
-        self.assertIn("/tmp/shot.png", str(caught.exception))
-        self.assertEqual(source.auto_refreshes, len(REFRESH_BACKOFFS))
-        self.assertEqual(source.human_queries, 0)
+    def test_exit_defaults(self):
+        self.assertEqual(WaitPolicy().mode, "exit")
+        self.assertEqual(inspect.signature(run_listings).parameters["captcha"].default, "exit")
+        with patch("huchai.listings_crawl.run_listings", return_value=0) as run:
+            self.assertEqual(main(["listings", "--browser"]), 0)
+            self.assertEqual(run.call_args.kwargs["captcha"], "exit")
+
+    def test_exit_stops_during_settle_on_first_challenge(self):
+        clock = Clock()
+        classify = Mock(side_effect=["captcha", "ready"])
+        fail = Mock(return_value="shot.png")
+        with self.assertRaisesRegex(SourceBlocked, "shot.png"):
+            wait_until_ready(classify, WaitPolicy(sleep=clock.sleep), self.fail, fail)
+        classify.assert_called_once_with()
+        fail.assert_called_once_with()
+        self.assertEqual(clock.sleeps, [])
+
+    def test_exit_mode_stops_without_reopening(self):
+        for response in (STALE, (412, ""), (200, CHALLENGE_HTML), (200, "")):
+            with self.subTest(response=response):
+                source = RefreshSource([response, READY])
+                clock = Clock()
+                with self.assertRaisesRegex(SourceBlocked, "/tmp/shot.png"):
+                    fetch_clear(source, "1个月", 1, policy(mode="exit", clock=clock))
+                self.assertEqual(source.events, [("fetch", response[0]), "shot"])
+                self.assertEqual(source.auto_refreshes, 0)
+                self.assertEqual(clock.sleeps, [])
+
+    def test_form_excludes_check_input_before_reading_values(self):
+        self.assertLess(_FORM_JS.index("check_input"), _FORM_JS.index("el.value"))
+        self.assertLess(_FORM_JS.index("queryNames.includes"), _FORM_JS.index("el.value"))
+        field = {"tag": "input", "name": "CHECK_INPUT", "value": "1个月"}
+        self.assertEqual(interpret_form([field]), interpret_form([]))
 
     def test_crawl_plates_reports_reopens_and_zero_codes(self):
         caoyang = resolve_plates("614bbaf257063723")[0]
@@ -205,6 +239,12 @@ class ChromeRefreshTests(unittest.TestCase):
     def test_brief_ts_interstitial_is_not_a_person_challenge(self):
         src = self.source([CHALLENGE_HTML, CHALLENGE_HTML, ENTRY_HTML])
         self.assertTrue(src.refresh_session(policy()))
+
+    def test_exit_skips_challenge_grace(self):
+        src = self.source([CHALLENGE_HTML, ENTRY_HTML])
+        clock = Clock()
+        self.assertFalse(src.refresh_session(policy(mode="exit", clock=clock)))
+        self.assertEqual(clock.sleeps, [1.0])  # Initial navigation poll only.
 
     def test_challenge_that_stays_is_handed_to_the_person(self):
         src = self.source([CHALLENGE_HTML])
