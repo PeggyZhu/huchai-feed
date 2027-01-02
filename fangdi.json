@@ -1,30 +1,21 @@
 {
-  "updated": "2027-01-01",
-  "asOf": "2026-12-31",
+  "updated": "2027-01-02",
+  "asOf": "2027-01-01",
   "source": "网上房地产（fangdi.com.cn 二手房昨日网签，含商业、车位）",
   "writer": "huchai-feed",
   "ingest": "crawl",
   "endpoint": "https://www.fangdi.com.cn/oldhouse/getSHYesterdaySell.action",
   "mtd": {
-    "deals": 24183,
+    "deals": null,
     "yoy": null,
-    "through": "2026-12-31",
-    "partial": false,
-    "complete": true,
-    "basis": "official+daily",
+    "through": "2027-01-01",
+    "partial": true,
+    "complete": false,
+    "basis": "none",
     "missingDays": [],
-    "confirmed": {
-      "deals": 24183,
-      "through": "2026-12-31"
-    },
-    "anchor": {
-      "deals": 12787,
-      "through": "2026-12-16",
-      "yoy": null,
-      "note": "截至 2026-12-16 的连续日合计，含商业、车位。未完月，不估算整月。",
-      "snapshot": "2026-12-22"
-    },
-    "note": "官方累计 12787 套（截至 2026-12-16），加已收录单日 2026-12-17、2026-12-18、2026-12-19、2026-12-20、2026-12-21、2026-12-22、2026-12-23、2026-12-24、2026-12-25、2026-12-26、2026-12-27、2026-12-28、2026-12-29、2026-12-30、2026-12-31。含商业、车位。"
+    "confirmed": null,
+    "anchor": null,
+    "note": "只收录到 2027-01-01 一天，一天不能当成月内累计。"
   },
   "monthly": [
     {
@@ -368,12 +359,21 @@
       "note": "含商业、车位。网上房地产二手房昨日网签。",
       "area": 54925.17,
       "amountYuan": 1834462930.06
+    },
+    {
+      "key": "2027-01-01",
+      "deals": 167,
+      "sourced": true,
+      "origin": "fangdi",
+      "note": "含商业、车位。网上房地产二手房昨日网签。",
+      "area": 12709.44,
+      "amountYuan": 470614600.0
     }
   ],
   "dailyCoverage": {
     "from": "2026-12-01",
-    "through": "2026-12-31",
-    "present": 31,
+    "through": "2027-01-01",
+    "present": 32,
     "missing": []
   }
 }
